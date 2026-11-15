@@ -88,6 +88,10 @@ const WorkflowGraphRoute = lazyRoute('workflow-graph', () =>
   import('./routes/workflow-graph/workflow-graph').then((m) => ({ default: m.WorkflowGraphRoute })),
 )
 
+/** Lazy: xterm is the heaviest chunk a page can pull in (#1526). */
+const ProjectTerminalRoute = lazyRoute('terminal', () =>
+  import('./routes/project-terminal/project-terminal').then((m) => ({ default: m.ProjectTerminalRoute })),
+)
 /** Lazy because the skill detail renders the skill body through the same markdown stack the
  *  thread carries — thread-chunk weight the home screen must not pay (it used to ride the main
  *  bundle as a static Settings section). */
@@ -383,8 +387,9 @@ const PAGE_TITLE_ROUTES = [
   { pattern: '/github/*', pageLabel: 'GitHub' },
   { pattern: '/tracker/*', pageLabel: 'Tracker' },
   { pattern: '/assets', pageLabel: 'Assets' },
-  { pattern: '/automations/*', pageLabel: 'Automations' },
   { pattern: '/terminal', pageLabel: 'Terminal' },
+  { pattern: '/automations/*', pageLabel: 'Automations' },
+  { pattern: '/web-terminal', pageLabel: 'Web Terminal' },
   { pattern: '/skills', pageLabel: 'Skills' },
   { pattern: '/inbox', pageLabel: 'Inbox' },
   { pattern: '/workflows/*', pageLabel: 'Workflows' },
@@ -706,13 +711,15 @@ export const AppRoutes = memo(function AppRoutes() {
         {/* The project Assets page (spec 2026-10-22-html-artifacts-and-impact, Phase 3): a table, no
             preview — light enough to ride the main bundle like the inbox. */}
         <Route path="assets" element={<AssetsRoute />} />
+        <Route path="terminal" element={<Suspense fallback={<ScopeResolving />}><ProjectTerminalRoute /></Suspense>} />
 
-        {/* The web terminal (spec 2026-10-10-terminal-tab): xterm over a token-gated WS to a PTY
-            in the project root. Opt-in — the view itself renders the enable hint while
+        {/* The fork's web terminal (spec 2026-10-10-terminal-tab): xterm over a token-gated WS to
+            a PTY in the project root, on its own path beside upstream's project Terminal page
+            (#2161), which owns `/terminal`. Opt-in — the view itself renders the enable hint while
             `capabilities.webTerminal` is false, but the route exists either way so a direct URL is
             honest about the feature. */}
         <Route
-          path="terminal"
+          path="web-terminal"
           element={
             <Suspense fallback={<TerminalLoading />}>
               <TerminalRoute />

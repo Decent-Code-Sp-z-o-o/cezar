@@ -27,6 +27,14 @@ describe('activeNavPath', () => {
     ['/workflows', '/workflows'],
     ['/workflows/ship-it', '/workflows'],
 
+    // The project terminal (#1526); a task's own terminal stays under Tasks.
+    ['/terminal', '/terminal'],
+    ['/tasks/abc123/terminal', '/tasks'],
+
+    // The fork's web terminal owns its own path — segment-aware matching must not let the
+    // project terminal's prefix claim it.
+    ['/web-terminal', '/web-terminal'],
+
     // Skills is its own top-level surface now (was /settings/skills).
     ['/skills', '/skills'],
 
@@ -88,8 +96,9 @@ describe('NAV_ITEMS', () => {
       'GitHub',
       'Tracker',
       'Assets',
-      'Automations',
       'Terminal',
+      'Automations',
+      'Web Terminal',
       'Skills',
       'Workflows',
       'Settings',
@@ -99,7 +108,7 @@ describe('NAV_ITEMS', () => {
   it('files Inbox and Settings under Workspace, every other item under the project', () => {
     expect(NAV_ITEMS.filter((item) => item.group === 'workspace').map((item) => item.label)).toEqual(['Inbox', 'Settings'])
     expect(NAV_ITEMS.filter((item) => !item.group).map((item) => item.label)).toEqual([
-      'Now', 'Tasks', 'Git', 'GitHub', 'Tracker', 'Assets', 'Automations', 'Terminal', 'Skills', 'Workflows',
+      'Now', 'Tasks', 'Git', 'GitHub', 'Tracker', 'Assets', 'Terminal', 'Automations', 'Web Terminal', 'Skills', 'Workflows',
     ])
   })
 
@@ -122,8 +131,14 @@ describe('visibleNavItems', () => {
 
   it('with everything available, the full nav renders', () => {
     expect(labelsOf({ forge: true, inbox: true, automations: true, terminal: true, tracker: 'jira' })).toEqual([
-      'Now', 'Tasks', 'Inbox', 'Git', 'GitHub', 'Jira', 'Assets', 'Automations', 'Terminal', 'Skills', 'Workflows', 'Settings',
+      'Now', 'Tasks', 'Inbox', 'Git', 'GitHub', 'Jira', 'Assets', 'Terminal', 'Automations', 'Skills', 'Workflows', 'Settings',
     ])
+  })
+
+  it('the Terminal item exists exactly while a shell is allowed (#1526)', () => {
+    expect(labelsOf({ terminal: true })).toContain('Terminal')
+    expect(labelsOf({ terminal: false })).not.toContain('Terminal')
+    expect(labelsOf({ forge: true, inbox: true, automations: true })).not.toContain('Terminal')
   })
 
   it('shows the saved provider label and hides an unassociated tracker', () => {
@@ -150,11 +165,13 @@ describe('visibleNavItems', () => {
     ])
   })
 
-  // The web terminal is opt-in (spec 2026-10-10-terminal-tab, `CEZ_TERMINAL=1`): the item
-  // exists exactly while health reports the capability, like the Inbox and Automations gates.
-  it('shows the Terminal item exactly while the capability is on', () => {
-    expect(labelsOf({ forge: true, inbox: true, automations: true, terminal: true })).toContain('Terminal')
-    expect(labelsOf({ forge: true, inbox: true, automations: true })).not.toContain('Terminal')
+  // The fork's web terminal is opt-in (spec 2026-10-10-terminal-tab, `CEZ_TERMINAL=1`): its
+  // item answers to its own `webTerminal` gate, independent of the project terminal's (#1526).
+  it('shows the Web Terminal item exactly while the opt-in capability is on', () => {
+    expect(labelsOf({ webTerminal: true })).toContain('Web Terminal')
+    expect(labelsOf({ webTerminal: true, terminal: true })).toEqual(expect.arrayContaining(['Terminal', 'Web Terminal']))
+    expect(labelsOf({ webTerminal: true })).not.toContain('Terminal')
+    expect(labelsOf({ forge: true, inbox: true, automations: true, terminal: true })).not.toContain('Web Terminal')
   })
 
   // The two gates on that one item are ANDed: a forge alone does not resurrect it, which is the

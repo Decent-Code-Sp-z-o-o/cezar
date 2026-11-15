@@ -146,7 +146,6 @@ describe('AppShell', () => {
       'GitHub',
       'Assets',
       'Automations',
-      'Terminal',
       'Skills',
       'Workflows',
     ])
@@ -158,7 +157,6 @@ describe('AppShell', () => {
       '/github',
       '/assets',
       '/automations',
-      '/terminal',
       '/skills',
       '/workflows',
     ])
@@ -195,7 +193,7 @@ describe('AppShell', () => {
     renderShell('/', { forgeAvailable: false })
     const links = within(nav()).getAllByRole('link')
     expect(links.map((a) => a.getAttribute('href'))).not.toContain('/github')
-    expect(links).toHaveLength(NAV_ITEMS.filter((item) => !item.group && !item.forge && !item.tracker).length)
+    expect(links).toHaveLength(NAV_ITEMS.filter((item) => !item.group && !item.forge && !item.tracker && !item.terminal && !item.webTerminal).length)
   })
 
   // #801: same degradation for the opt-in automations capability — the item disappears, it does
@@ -204,7 +202,26 @@ describe('AppShell', () => {
     renderShell('/', { automationsAvailable: false })
     const links = within(nav()).getAllByRole('link')
     expect(links.map((a) => a.getAttribute('href'))).not.toContain('/automations')
-    expect(links).toHaveLength(NAV_ITEMS.filter((item) => !item.group && !item.automations && !item.tracker).length)
+    expect(links).toHaveLength(NAV_ITEMS.filter((item) => !item.group && !item.automations && !item.tracker && !item.terminal && !item.webTerminal).length)
+  })
+
+  // #1526: hidden until health says a shell is allowed here.
+  it('shows the Terminal item only once the terminal capability is on', () => {
+    renderShell('/')
+    expect(within(nav()).getAllByRole('link').map((a) => a.getAttribute('href'))).not.toContain('/terminal')
+    cleanup()
+    renderShell('/', { terminalAvailable: true })
+    expect(within(nav()).getAllByRole('link').map((a) => a.getAttribute('href'))).toContain('/terminal')
+  })
+
+  // The fork's web terminal (spec 2026-10-10-terminal-tab) answers to its own stricter gate:
+  // opt-in via CEZ_TERMINAL=1, independent of the project terminal's.
+  it('shows the Web Terminal item only once the opt-in capability is on', () => {
+    renderShell('/')
+    expect(within(nav()).getAllByRole('link').map((a) => a.getAttribute('href'))).not.toContain('/web-terminal')
+    cleanup()
+    renderShell('/', { webTerminalAvailable: true })
+    expect(within(nav()).getAllByRole('link').map((a) => a.getAttribute('href'))).toContain('/web-terminal')
   })
 
   it('shows the Automations item once the capability is on', () => {
@@ -1123,7 +1140,7 @@ describe('AppShell', () => {
 
       // Asserted against NAV_ITEMS, not a copy of it: the point of this test is that the drawer
       // reuses the sidebar's content, so adding a nav item must not need a second edit here.
-      const visible = visibleNavItems({ forge: true, inbox: true, automations: true, terminal: true }).filter((item) => !item.group)
+      const visible = visibleNavItems({ forge: true, inbox: true, automations: true }).filter((item) => !item.group)
       expect(links.map((a) => a.getAttribute('href'))).toEqual(visible.map((item) => item.to))
       expect(links.map((a) => a.textContent)).toEqual(visible.map((item) => item.label))
 

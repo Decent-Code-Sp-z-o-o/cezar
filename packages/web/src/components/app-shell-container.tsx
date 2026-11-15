@@ -109,10 +109,11 @@ export const AppShellContainer = memo(function AppShellContainer({ children }: {
   // GitHub automations are opt-in too (#801) — same honesty rule: without the server's word for
   // it the nav must not offer a tab whose every request would 409.
   const automationsAvailable = health.data?.capabilities.automations === true
-  // The web terminal is opt-in (spec 2026-10-10-terminal-tab, `CEZ_TERMINAL=1`) — same rule.
-  // Distinct from `capabilities.terminal`, the task workspace's terminal, which is on for a
-  // local cockpit by default; the host-level shell keeps its stricter gate.
-  const terminalAvailable = health.data?.capabilities.webTerminal === true
+  // The project Terminal page (#1526) exists only where a shell is allowed at all.
+  const terminalAvailable = health.data?.capabilities.terminal === true
+  // The fork's web terminal tab (spec 2026-10-10-terminal-tab) keeps its stricter opt-in gate:
+  // `CEZ_TERMINAL=1`, distinct from `capabilities.terminal`, which is on for a local cockpit.
+  const webTerminalAvailable = health.data?.capabilities.webTerminal === true
   const todos = useTodos(inboxAvailable)
   // Mounted for the session: the switch's dot and the notification path read this cache in Code
   // mode too, and the workspace stream keeps it current.
@@ -281,8 +282,8 @@ export const AppShellContainer = memo(function AppShellContainer({ children }: {
         inboxAvailable={inboxAvailable}
         // Hidden unless health reports the opt-in automations capability (#801).
         automationsAvailable={automationsAvailable}
-        // Hidden unless health reports the opt-in web terminal capability.
         terminalAvailable={terminalAvailable}
+        webTerminalAvailable={webTerminalAvailable}
         tracker={tracker}
         banner={banner}
         whatsNew={whatsNew}

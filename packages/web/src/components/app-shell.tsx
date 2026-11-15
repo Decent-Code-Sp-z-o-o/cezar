@@ -118,7 +118,12 @@ export type AppShellProps = {
    *  opt-in via `CEZ_AUTOMATIONS=1`. Defaults to shown for the same reason as `forgeAvailable`;
    *  the container passes the health payload's truth. */
   automationsAvailable?: boolean
+  /** `capabilities.terminal` (#1526): `false` drops the Terminal nav item. Defaults hidden — the
+   *  nav must not offer a shell before the server has said one is allowed. */
   terminalAvailable?: boolean
+  /** `capabilities.webTerminal` (spec 2026-10-10-terminal-tab): the fork's opt-in Web Terminal
+   *  item, gated exactly like the other capability items. Defaults hidden. */
+  webTerminalAvailable?: boolean
   tracker?: TrackerKind
   /** Single-project capability gating: hides workspace-expansion affordances. Defaults off so
    *  standalone and older callers preserve the multi-project shell. */
@@ -242,7 +247,8 @@ export const AppShell = React.memo(function AppShell({
   forgeAvailable = true,
   inboxAvailable = true,
   automationsAvailable = true,
-  terminalAvailable = true,
+  terminalAvailable = false,
+  webTerminalAvailable = false,
   tracker,
   singleProject = false,
   banner,
@@ -325,8 +331,15 @@ export const AppShell = React.memo(function AppShell({
   }, [])
 
   const items = React.useMemo(
-    () => visibleNavItems({ forge: forgeAvailable, inbox: inboxAvailable, automations: automationsAvailable, terminal: terminalAvailable, tracker }),
-    [forgeAvailable, inboxAvailable, automationsAvailable, terminalAvailable, tracker],
+    () => visibleNavItems({
+      forge: forgeAvailable,
+      inbox: inboxAvailable,
+      automations: automationsAvailable,
+      webTerminal: webTerminalAvailable,
+      terminal: terminalAvailable,
+      tracker,
+    }),
+    [forgeAvailable, inboxAvailable, automationsAvailable, webTerminalAvailable, terminalAvailable, tracker],
   )
 
   const nav = {

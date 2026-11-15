@@ -7,6 +7,7 @@ import {
   SettingsIcon,
   SparklesIcon,
   SquareTerminalIcon,
+  TerminalIcon,
   WorkflowIcon,
   ZapIcon,
   TicketIcon,
@@ -42,11 +43,14 @@ export type NavItem = {
    *  needs no GitHub remote, so a repo without one still gets the page (with the poll kind
    *  disabled there). See `visibleNavItems`. */
   automations?: boolean
-  /** Terminal-gated (spec `.ai/specs/2026-10-10-terminal-tab.md`): the item exists only while
+  /** Web-terminal-gated (spec `.ai/specs/2026-10-10-terminal-tab.md`): the item exists only while
    *  `/api/health` reports `capabilities.webTerminal` — opt-in via `CEZ_TERMINAL=1`, off by default.
    *  See `visibleNavItems`. */
-  terminal?: boolean
+  webTerminal?: boolean
   tracker?: boolean
+  /** Terminal-gated (#1526): the item exists only while `/api/health` reports
+   *  `capabilities.terminal` — on locally, off in hosted mode unless `CEZ_TERMINAL=1`. */
+  terminal?: boolean
 }
 
 /** The sidebar nav (redesign 2026-11, Proposal 1 "One sidebar, one project"), in mockup order.
@@ -64,8 +68,12 @@ export const NAV_ITEMS: NavItem[] = [
   { to: '/tracker', label: 'Tracker', icon: TicketIcon, match: ['/tracker'], tracker: true },
   // After the repo group, before Automations — the approved mockup's order (spec 2026-10-22, Phase 3).
   { to: '/assets', label: 'Assets', icon: LayersIcon, match: ['/assets'] },
+  { to: '/terminal', label: 'Terminal', icon: TerminalIcon, match: ['/terminal'], terminal: true },
   { to: '/automations', label: 'Automations', icon: ZapIcon, match: ['/automations'], automations: true },
-  { to: '/terminal', label: 'Terminal', icon: SquareTerminalIcon, match: ['/terminal'], terminal: true },
+  // The fork's web terminal tab keeps its own path and stricter gate beside upstream's project
+  // Terminal page (#2161): `webTerminal` stays opt-in (`CEZ_TERMINAL=1`) while `terminal` is on
+  // for a local cockpit, so both features work at their own defaults.
+  { to: '/web-terminal', label: 'Web Terminal', icon: SquareTerminalIcon, match: ['/web-terminal'], webTerminal: true },
   { to: '/skills', label: 'Skills', icon: SparklesIcon, match: ['/skills'], badge: 'skills-update' },
   { to: '/workflows', label: 'Workflows', icon: WorkflowIcon, match: ['/workflows'] },
   { to: '/settings', label: 'Settings', icon: SettingsIcon, match: ['/settings'], group: 'workspace' },
@@ -79,10 +87,12 @@ export type NavAvailability = {
   inbox?: boolean
   /** `capabilities.automations` — automations, default-on (spec 2026-09-14), `CEZ_AUTOMATIONS=0` off. */
   automations?: boolean
-  /** `capabilities.webTerminal` — the web terminal, opt-in (spec 2026-10-10-terminal-tab). */
-  terminal?: boolean
+  /** `capabilities.webTerminal` — the fork's web terminal, opt-in (spec 2026-10-10-terminal-tab). */
+  webTerminal?: boolean
   /** Saved local association; its kind supplies the provider label. */
   tracker?: TrackerKind
+  /** `capabilities.terminal` — a shell is allowed on this cockpit (#1526). */
+  terminal?: boolean
 }
 
 /**
@@ -104,6 +114,7 @@ export function visibleNavItems({
   forge = false,
   inbox = false,
   automations = false,
+  webTerminal = false,
   terminal = false,
   tracker,
 }: NavAvailability = {}): NavItem[] {
@@ -111,6 +122,7 @@ export function visibleNavItems({
     (item.forge ? forge : true)
     && (item.inbox ? inbox : true)
     && (item.automations ? automations : true)
+    && (item.webTerminal ? webTerminal : true)
     && (item.terminal ? terminal : true)
     && (item.tracker ? tracker !== undefined : true))
     .map((item) => item.tracker ? { ...item, label: tracker ? TRACKER_PROVIDERS[tracker].label : item.label } : item)
