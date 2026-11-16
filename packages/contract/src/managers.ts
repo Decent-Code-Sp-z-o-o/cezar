@@ -135,6 +135,13 @@ export const managerConnectorsResponseSchema = z.object({
   servers: z.array(managerConnectorInfoSchema),
 });
 export type ManagerConnectorsResponse = z.infer<typeof managerConnectorsResponseSchema>;
+/** A chip above the chat composer that sends its prompt. Only the user's own: there are no defaults. */
+export const managerQuickPromptSchema = z.object({
+  label: z.string().trim().min(1).max(24),
+  prompt: z.string().trim().min(1).max(2_000),
+});
+export type ManagerQuickPrompt = z.infer<typeof managerQuickPromptSchema>;
+export const MANAGER_QUICK_PROMPTS_MAX = 6;
 
 /** Stable visual identities, independent of a manager's instructions and permissions. */
 export const managerMascotSchema = z.enum([
@@ -157,6 +164,21 @@ export const managerConfirmSchema = z.looseObject(managerConfirmShape);
 export type ManagerConfirm = z.infer<typeof managerConfirmSchema>;
 /** A manager's own answers: a plain object, so the route's wire type stays exact. */
 export const managerOwnConfirmSchema = z.object(managerConfirmShape);
+
+/** A user-allowed read-only shell pattern, `gh <group> <verb>`; the engine vets the verb. */
+export const managerBashPatternSchema = z.string().regex(/^gh [a-z][a-z0-9-]{0,39} [a-z][a-z0-9-]{0,39}$/);
+export const MANAGER_BASH_ALLOW_MAX = 32;
+
+/** A Bash command the manager's policy refused, newest first in the summary. */
+export const managerBashDenialSchema = z.object({
+  command: z.string(),
+  reason: z.string(),
+  at: z.string(),
+  count: z.number().int().min(1),
+  /** The `gh <group> <verb>` pattern that would allow it, when the user may allow one. */
+  suggestion: z.string().optional(),
+});
+export type ManagerBashDenial = z.infer<typeof managerBashDenialSchema>;
 
 /** The user-owned definition, persisted in `~/.cezar/managers.json`. */
 export const managerSchema = z.object({
@@ -186,6 +208,12 @@ export const managerSchema = z.object({
   connectors: managerConnectorsSchema.optional(),
   /** Which approvals open a summary first; a type it does not name falls back to the global `managerConfirm`. */
   confirm: managerOwnConfirmSchema.optional(),
+  /** Absent or empty: no chip row at all. */
+  quickPrompts: z.array(managerQuickPromptSchema).max(MANAGER_QUICK_PROMPTS_MAX).optional(),
+  /** `task cancel` may stop tasks it did not start, in its connected write projects. Absent = own only. */
+  cancelAnyTask: z.boolean().optional(),
+  /** Read-only `gh` patterns the user allowed beyond the built-in policy. Absent = none. */
+  bashAllow: z.array(managerBashPatternSchema).max(MANAGER_BASH_ALLOW_MAX).optional(),
   jobs: z.array(managerJobSchema).max(32),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -217,6 +245,10 @@ export const managerSummarySchema = managerSchema.extend({
   nextCheckAt: z.string().optional(),
   /** Spend across this manager's own turns. Excludes tasks it started: they bill to the task. */
   costUsd: z.number().min(0),
+  /** `<projectId>/<runId>` of every task it started or follows, newest first (the Tasks table's manager facet). */
+  followedTasks: z.array(z.string()),
+  /** Recently refused Bash commands; absent when there are none. */
+  bashDenials: z.array(managerBashDenialSchema).optional(),
 });
 export type ManagerSummary = z.infer<typeof managerSummarySchema>;
 
@@ -258,6 +290,13 @@ export const updateManagerInputSchema = z.object({
   connectors: managerConnectorsSchema.optional(),
   /** Replaces the whole map. */
   confirm: managerOwnConfirmSchema.optional(),
+  /** Replaces the whole list; `[]` removes every chip. */
+  quickPrompts: z.array(managerQuickPromptSchema).max(MANAGER_QUICK_PROMPTS_MAX).optional(),
+  cancelAnyTask: z.boolean().optional(),
+  /** Replaces the whole list; `[]` removes every pattern. */
+  bashAllow: z.array(managerBashPatternSchema).max(MANAGER_BASH_ALLOW_MAX).optional(),
+  /** Forget the refused-command log. */
+  clearBashDenials: z.literal(true).optional(),
   jobs: z.array(managerJobInputSchema).max(32).optional(),
 });
 export type UpdateManagerInput = z.infer<typeof updateManagerInputSchema>;
@@ -428,6 +467,8 @@ export const sendManagerMessageInputSchema = z
     images: attachmentListSchema.optional(),
     // Sent from one question card: closes that card alone (absent, from the composer: every open card).
     askId: z.string().min(1).max(200).optional(),
+    // A resend of a send that already landed answers the first result (relay incident 2026-11-15).
+    idempotencyKey: z.string().uuid().optional(),
   })
   .refine((input) => input.text !== '' || (input.images?.length ?? 0) > 0, {
     message: 'write a message or attach a file',
@@ -486,6 +527,20 @@ export const managerSnapshotTaskSchema = z.object({
   deletions: z.number().int().optional(),
   costUsd: z.number().optional(),
   lastActivityAt: z.string().optional(),
+  /** `manager` when a manager's `task create` started it, else `user` (the cockpit, an automation, a parent task). */
+  startedBy: z.enum(['manager', 'user']),
+  /** The manager that started it. */
+  startedByManager: z.string().optional(),
+  runner: z.string().optional(),
+  /** The model the run uses: the resolved identity when known, else what was asked for. */
+  model: z.string().optional(),
+  effort: z.string().optional(),
+  /** The pull request the task opened, else the one it declared it is about. */
+  prNumber: z.number().int().optional(),
+  prUrl: z.string().optional(),
+  /** Why it was cancelled, and by whom, when `task cancel` said so. */
+  cancelReason: z.string().optional(),
+  cancelledBy: z.string().optional(),
 });
 export type ManagerSnapshotTask = z.infer<typeof managerSnapshotTaskSchema>;
 
@@ -541,6 +596,10 @@ export const managerForwardedSchema = z.object({
 });
 export type ManagerForwarded = z.infer<typeof managerForwardedSchema>;
 
+/** A task's reasoning effort; the engine checks it against what the runner and model accept. */
+export const managerTaskEffortSchema = z.enum(['low', 'medium', 'high', 'max']);
+export type ManagerTaskEffort = z.infer<typeof managerTaskEffortSchema>;
+
 export const managerCreateTaskInputSchema = z.object({
   projectId: boundedId,
   /** Optional only when `fromMessage` carries the content. */
@@ -549,6 +608,7 @@ export const managerCreateTaskInputSchema = z.object({
   workflow: boundedId.optional(),
   runner: runnerInput.optional(),
   model: modelInput.optional(),
+  effort: managerTaskEffortSchema.optional(),
   dispatch: z.boolean().optional(),
   ...forwardFields,
 }).refine((input) => Boolean(input.task) || input.fromMessage !== undefined, {
@@ -569,6 +629,9 @@ export const managerTaskMessageInputSchema = z.object({
   runId: boundedId,
   /** Optional only when `fromMessage` carries the content. */
   text: z.string().trim().max(100_000).optional(),
+  /** Only for a finished task, which the message continues on this model and effort. */
+  model: modelInput.optional(),
+  effort: managerTaskEffortSchema.optional(),
   ...forwardFields,
 }).refine((input) => Boolean(input.text) || input.fromMessage !== undefined, {
   message: 'write a message or forward one (fromMessage)',
@@ -589,6 +652,28 @@ export type ManagerFollowTaskResponse = z.infer<typeof managerFollowTaskResponse
 
 export const managerTaskMessageResponseSchema = z.object({ ok: z.literal(true), forwarded: managerForwardedSchema.optional() });
 export type ManagerTaskMessageResponse = z.infer<typeof managerTaskMessageResponseSchema>;
+
+/** `cez manager task cancel`: the run and every task it dispatched. Worktree and branch stay. */
+export const managerCancelTaskInputSchema = z.object({
+  projectId: boundedId,
+  runId: boundedId,
+  reason: z.string().trim().min(1).max(2000).optional(),
+});
+export type ManagerCancelTaskInput = z.infer<typeof managerCancelTaskInputSchema>;
+
+export const managerCancelTaskResponseSchema = z.object({
+  runId: z.string(),
+  /** Whether the run itself was stopped; a task that already settled is left as it was. */
+  cancelled: z.boolean(),
+  status: z.string(),
+  /** Dispatched descendants that were live and are cancelled now. */
+  children: z.array(z.string()),
+});
+export type ManagerCancelTaskResponse = z.infer<typeof managerCancelTaskResponseSchema>;
+
+/** `cez manager task retry`: a new task with a failed one's objective, workflow, runner, model and effort. */
+export const managerRetryTaskInputSchema = z.object({ projectId: boundedId, runId: boundedId });
+export type ManagerRetryTaskInput = z.infer<typeof managerRetryTaskInputSchema>;
 
 export const managerProposeActionInputSchema = z.object({
   action: managerActionRequestSchema,

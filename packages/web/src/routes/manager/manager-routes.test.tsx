@@ -4,13 +4,13 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-rou
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { applyManagerEvent, managerKeys, type ManagerEventName } from '@/api/managers'
-import { queryKeys, workspaceQueryKeys } from '@/api/queries'
+import { __clearRememberedStatusesForTests, queryKeys, workspaceQueryKeys } from '@/api/queries'
 import type { ManagerMessage, ManagerSummary } from '@open-mercato/cezar-api-client'
 
 import { AppShell } from '@/components/app-shell'
 import { ThemeProvider } from '@/components/theme-provider'
 
-import { ManagerChatRoute } from './manager-chat'
+import { ManagerChatRoute, forgetChatPlaces } from './manager-chat'
 import { actionMessage, assistantMessage, managerFixture, userMessage } from './manager-fixtures'
 import { ManagerIndexRoute } from './manager-index'
 import { ManagerNewRoute, applySetupPatch, MANAGER_PRESETS, managerNameFrom } from './manager-new'
@@ -85,6 +85,7 @@ function Location() {
       <span data-testid="url" hidden>{pathname + search}</span>
       {/* The system Back, out of the accessibility tree so role queries never see it. */}
       <button type="button" hidden data-testid="history-back" onClick={() => void navigate(-1)} />
+      <button type="button" hidden data-testid="history-forward" onClick={() => void navigate(1)} />
     </>
   )
 }
@@ -122,6 +123,8 @@ function renderAt(entry: string | string[], seed?: (client: QueryClient) => void
   return client
 }
 
+/** Every manager send carries one (relay incident 2026-11-15). */
+const SEND_KEY = expect.stringMatching(/^[0-9a-f-]{36}$/)
 const posted = (suffix: string) => calls.filter((call) => call.method === 'POST' && call.path.endsWith(suffix))
 const composer = () => screen.getByRole('textbox') as HTMLTextAreaElement
 function send(text: string) {
@@ -141,6 +144,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  forgetChatPlaces()
   vi.unstubAllGlobals()
 })
 
@@ -217,7 +221,7 @@ describe('/manager/new', () => {
       effort: 'medium',
       mascot: 'base',
     })
-    expect(posted('/made/messages')[0]?.body).toEqual({ text: MANAGER_PRESETS[0].prompt })
+    expect(posted('/made/messages')[0]?.body).toEqual({ text: MANAGER_PRESETS[0].prompt, idempotencyKey: SEND_KEY })
   })
 
   it('sends the chosen mascot when creating a manager', async () => {
@@ -381,6 +385,109 @@ describe('/manager/:id', () => {
       expect(task.getAttribute('href')).toBe('/p/alpha/tasks/r1')
     })
 
+    it('links every task it started or follows to the Tasks table, counted as the table opens', async () => {
+      seedChat({ followedTasks: ['alpha/r1', 'beta/r2', 'alpha/r3', 'alpha/gone'] })
+      const run = (projectId: string, id: string, extra: object = {}) => ({
+        projectId, id, title: id, status: 'done', archived: false, createdAt: '2026-10-31T09:00:00Z', workflow: 'quick-task', lastActivityAt: '2026-10-31T09:00:00Z', ...extra,
+      })
+      renderAt('/manager/global', (client) => {
+        client.setQueryData(workspaceQueryKeys.runsIndex, { runs: [
+          run('alpha', 'r1'),
+          run('beta', 'r2', { status: 'failed' }),
+          // Archived: behind the table's Archived view, so not in the count it opens on.
+          run('alpha', 'r3', { archived: true }),
+          run('alpha', 'other'),
+        ] })
+      })
+      await screen.findByRole('heading', { name: 'Global Manager' })
+      // No reply carded a task: the followed ones alone bring the section and its link.
+      await waitFor(() => expect(section('Tasks it started')).not.toBeNull())
+      const all = section('Tasks it started')!.querySelector<HTMLAnchorElement>('[data-slot="manager-watching-all-tasks"]')!
+      expect(all.textContent).toBe('View all (2)')
+      expect(all.getAttribute('href')).toBe('/tasks?manager=global')
+    })
+
+    it('lists each started task\'s pull requests on a line below it, with their statuses', async () => {
+      onTestFinished(() => __clearRememberedStatusesForTests())
+      server.messages = [assistantMessage(2, { turn: 'watch', text: 'Started [[task:alpha/r1]] [[task:alpha/r2]] [[task:beta/r3]]', at: '2026-10-31T09:18:20.000Z' })]
+      const run = (projectId: string, id: string, title: string, extra: object = {}) => ({
+        projectId, id, title, status: 'review', archived: false, createdAt: '2026-10-31T09:00:00Z', workflow: 'quick-task', lastActivityAt: '2026-10-31T09:00:00Z', ...extra,
+      })
+      renderAt('/manager/global', (client) => {
+        client.setQueryData(workspaceQueryKeys.runsIndex, {
+          runs: [
+            run('alpha', 'r1', 'Fix CI', { prRefs: [
+              { number: 41, url: 'https://github.com/o/r/pull/41', origin: 'created', at: '2026-10-31T09:00:00Z' },
+              { number: 42, url: 'https://github.com/o/r/pull/42', origin: 'marker', at: '2026-10-31T09:00:00Z' },
+            ] }),
+            run('alpha', 'r2', 'No PR yet'),
+            run('beta', 'r3', 'Docs', { pullRequestUrl: 'https://github.com/o/b/pull/7' }),
+          ],
+          referenceStatuses: { alpha: { prs: { 41: 'checks-failing', 42: 'merged' }, issues: {} }, beta: { prs: { 7: 'draft' }, issues: {} } },
+          perProjectLimit: 200,
+          truncated: [],
+        })
+      })
+      await screen.findByRole('heading', { name: 'Global Manager' })
+      await waitFor(() => expect(section('Tasks it started')).not.toBeNull())
+      const rows = [...section('Tasks it started')!.querySelectorAll('[data-slot="manager-watching-task-row"]')]
+      expect(rows).toHaveLength(3)
+      const chips = (row: Element) => [...row.querySelectorAll<HTMLAnchorElement>('[data-slot="manager-watching-task-prs"] [data-slot="pr-chip"]')]
+      // The standard PR chip: one per task, the rest behind the shared `+N` popover.
+      await waitFor(() => expect(chips(rows[0]!).map((chip) => chip.getAttribute('data-status'))).toEqual(['checks-failing']))
+      expect(chips(rows[0]!)[0]!.getAttribute('href')).toBe('https://github.com/o/r/pull/41')
+      expect(chips(rows[0]!)[0]!.getAttribute('aria-label')).toBe('Open the pull request for Fix CI — Checks failing')
+      const more = rows[0]!.querySelector<HTMLButtonElement>('[data-slot="reference-overflow"]')!
+      expect(more.textContent).toBe('+1')
+      fireEvent.click(more)
+      const list = await screen.findByRole('dialog')
+      expect([...list.querySelectorAll('[data-slot="pr-chip"]')].map((chip) => chip.textContent)).toEqual(['#41', '#42'])
+      // The chips sit beside the task's link, never nested in it.
+      expect(rows[0]!.querySelector('[data-slot="manager-watching-task"] a, [data-slot="manager-watching-task"] button')).toBeNull()
+      // No PR, no second line.
+      expect(rows[1]!.querySelector('[data-slot="manager-watching-task-prs"]')).toBeNull()
+      expect(chips(rows[2]!).map((chip) => chip.getAttribute('data-status'))).toEqual(['draft'])
+      expect(rows[2]!.querySelector('[data-slot="reference-overflow"]')).toBeNull()
+    })
+
+    it('offers Resolve conflicts on a conflicting PR, in the row and behind +N', async () => {
+      onTestFinished(() => __clearRememberedStatusesForTests())
+      const base = globalThis.fetch
+      vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => input.includes('/github/ref-status')
+        ? json({ available: true, prs: { 41: 'ready', 42: 'ready' }, issues: {}, conflicts: [41, 42], recheckAfterMs: null })
+        : base(input, init)))
+      server.messages = [assistantMessage(2, { turn: 'watch', text: 'Started [[task:alpha/r1]]', at: '2026-10-31T09:18:20.000Z' })]
+      renderAt('/manager/global', (client) => {
+        client.setQueryData(workspaceQueryKeys.runsIndex, { runs: [
+          { projectId: 'alpha', id: 'r1', title: 'Fix CI', status: 'running', archived: false, createdAt: '2026-10-31T09:00:00Z', workflow: 'quick-task', lastActivityAt: '2026-10-31T09:00:00Z', prRefs: [
+            { number: 41, url: 'https://github.com/o/r/pull/41', origin: 'created', at: '2026-10-31T09:00:00Z' },
+            { number: 42, url: 'https://github.com/o/r/pull/42', origin: 'marker', at: '2026-10-31T09:00:00Z' },
+          ] },
+        ] })
+        // The slim index row has no steps: the action loads the full record, as on All tasks.
+        client.setQueryData(['alpha', 'runs', 'detail', 'r1'], {
+          id: 'r1', title: 'Fix CI', workflow: 'quick-task', task: 'Fix CI', status: 'running', createdAt: '2026-10-31T09:00:00Z', tokensUsed: 0, archived: false, steps: [],
+        })
+      })
+      await screen.findByRole('heading', { name: 'Global Manager' })
+      const line = () => document.querySelector<HTMLElement>('[data-slot="manager-watching-task-prs"]')!
+      const visible = await waitFor(() => {
+        const chip = line()?.querySelector<HTMLAnchorElement>('[data-slot="pr-chip"][data-conflicting="true"]')
+        expect(chip).toBeTruthy()
+        return chip!
+      })
+      fireEvent.focus(visible)
+      expect((await screen.findByRole('button', { name: 'Resolve conflicts' })).getAttribute('data-slot')).toBe('reference-conflict-action')
+      fireEvent.blur(visible)
+
+      fireEvent.click(line().querySelector('[data-slot="reference-overflow"]')!)
+      const list = await screen.findByRole('dialog')
+      const hidden = [...list.querySelectorAll<HTMLAnchorElement>('[data-slot="pr-chip"]')].find((chip) => chip.textContent?.includes('#42'))!
+      expect(hidden.getAttribute('data-conflicting')).toBe('true')
+      fireEvent.focus(hidden)
+      await waitFor(() => expect(screen.getAllByRole('button', { name: 'Resolve conflicts' }).length).toBeGreaterThan(0))
+    })
+
     it('folds from the header and remembers it', async () => {
       seedChat()
       renderAt('/manager/global')
@@ -402,6 +509,101 @@ describe('/manager/:id', () => {
       await screen.findByRole('heading', { name: 'Global Manager' })
       fireEvent.click(screen.getByRole('button', { name: 'Add job' }))
       expect(await screen.findByRole('dialog', { name: 'Jobs' })).toBeTruthy()
+    })
+  })
+
+  describe('the Watching sheet below lg', () => {
+    const LONG = 'Rework the relay pairing flow so a phone that lost its keychain can pair again without a reinstall'
+    const sheet = () => document.querySelector<HTMLElement>('[data-slot="manager-watching-sheet"]')
+    const url = () => screen.getByTestId('url').textContent
+    function seedTasks() {
+      seedChat()
+      server.messages = [assistantMessage(2, { turn: 'watch', text: 'Started [[task:alpha/r1]] and [[task:beta/r2]]', at: '2026-10-31T09:18:20.000Z' })]
+      return (client: QueryClient) => client.setQueryData(workspaceQueryKeys.runsIndex, { runs: [
+        { projectId: 'alpha', id: 'r1', title: LONG, status: 'running', archived: false, createdAt: '2026-10-31T09:00:00Z', workflow: 'quick-task', lastActivityAt: '2026-10-31T09:00:00Z' },
+        { projectId: 'beta', id: 'r2', title: 'Fix CI', status: 'done', archived: false, createdAt: '2026-10-31T09:00:00Z', workflow: 'quick-task', lastActivityAt: '2026-10-31T09:00:00Z' },
+      ] })
+    }
+
+    it('opens from the chip above the composer, tasks first, at 44 px, and Back closes it', async () => {
+      renderAt('/manager/global', seedTasks())
+      const chip = await screen.findByRole('button', { name: 'Tasks · 2' })
+      expect(chip.className).toContain('pointer-coarse:h-11')
+      fireEvent.click(chip)
+      expect(url()).toBe('/manager/global?watching=1')
+      const open = await waitFor(() => sheet()!)
+      expect(open.className).toContain('lg:hidden')
+      expect(open.className).toContain('pb-[env(safe-area-inset-bottom)]')
+      const sections = [...open.querySelectorAll('[data-slot="manager-watching-section"]')].map((node) => node.getAttribute('aria-label'))
+      expect(sections[0]).toBe('Tasks it started')
+      const tasks = [...open.querySelectorAll<HTMLAnchorElement>('[data-slot="manager-watching-task"]')]
+      expect(tasks.map((task) => task.getAttribute('href'))).toEqual(['/p/alpha/tasks/r1', '/p/beta/tasks/r2'])
+      expect(tasks[0]!.className).toContain('group-data-[touch]/watching:min-h-11')
+      // A long title keeps its words: two lines on a phone, not one cut line.
+      expect(tasks[0]!.textContent).toContain(LONG)
+      expect(tasks[0]!.querySelector('span:not([data-slot])')?.className).toContain('group-data-[touch]/watching:line-clamp-2')
+      expect(open.querySelector('[data-touch]')).not.toBeNull()
+      // Focus lands on the sheet, not on its first control.
+      expect(document.activeElement).toBe(open)
+      fireEvent.click(screen.getByTestId('history-back'))
+      await waitFor(() => expect(sheet()).toBeNull())
+      expect(url()).toBe('/manager/global')
+    })
+
+    it('opens from the header too, and its close pops the entry it pushed', async () => {
+      renderAt('/manager/global', seedTasks())
+      const toggle = await screen.findByRole('button', { name: 'Tasks and watching, 2 tasks' })
+      expect(toggle.className).toContain('lg:hidden')
+      expect(toggle.className).toContain('max-md:size-11')
+      fireEvent.click(toggle)
+      await waitFor(() => expect(sheet()).not.toBeNull())
+      expect(toggle.getAttribute('aria-expanded')).toBe('true')
+      fireEvent.click(within(sheet()!).getByRole('button', { name: 'Close' }))
+      await waitFor(() => expect(sheet()).toBeNull())
+      expect(url()).toBe('/manager/global')
+    })
+
+    it('a link that arrives open closes in place, without leaving the chat', async () => {
+      renderAt(['/manager', '/manager/global?watching=1'], seedTasks())
+      await waitFor(() => expect(sheet()).not.toBeNull())
+      fireEvent.keyDown(sheet()!, { key: 'Escape' })
+      await waitFor(() => expect(sheet()).toBeNull())
+      expect(url()).toBe('/manager/global')
+    })
+
+    it('a link that arrives open on a wide screen mounts no sheet, so no overlay blocks the chat', async () => {
+      vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(min-width: 64rem)', addEventListener() {}, removeEventListener() {} }))
+      renderAt('/manager/global?watching=1', seedTasks())
+      await screen.findByRole('button', { name: 'Tasks and watching, 2 tasks' })
+      expect(sheet()).toBeNull()
+      expect(document.querySelector('[data-slot="sheet-overlay"]')).toBeNull()
+    })
+
+    it('in CezarBot on an iPad, the bottom bar Tasks is the one way in, landscape included', async () => {
+      // Landscape: `lg` matches, yet there is no column and the sheet still opens.
+      vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(min-width: 64rem)' || query === '(min-width: 768px)', addEventListener() {}, removeEventListener() {} }))
+      vi.stubGlobal('navigator', { ...navigator, userAgent: 'x CezarMobile/0.1 (ios)' })
+      renderAt('/manager/global', seedTasks(), { shell: true })
+      await screen.findByRole('heading', { name: 'Global Manager' })
+      const bar = screen.getByRole('navigation', { name: 'App' })
+      const tab = await within(bar).findByRole('button', { name: 'Tasks, 2 started by this manager' })
+      expect(screen.queryByRole('button', { name: /^Tasks and watching/ })).toBeNull()
+      expect(screen.queryByRole('button', { name: /^Tasks · / })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Watching panel' })).toBeNull()
+      expect(document.querySelector('[data-slot="manager-watching"]')).toBeNull()
+      expect(document.querySelector('[data-slot="sidebar"]')).toBeNull()
+      fireEvent.click(tab)
+      const open = await waitFor(() => sheet()!)
+      expect(open.className).not.toContain('lg:hidden')
+      expect(url()).toBe('/manager/global?watching=1')
+    })
+
+    it('offers no tasks chip before a reply cards one', async () => {
+      seedChat()
+      renderAt('/manager/global')
+      await screen.findByRole('heading', { name: 'Global Manager' })
+      expect(screen.queryByRole('button', { name: /^Tasks · / })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Tasks and watching' })).toBeTruthy()
     })
   })
 
@@ -581,20 +783,69 @@ describe('/manager/:id', () => {
     expect(screen.getByRole('button', { name: 'Send' }).className).toContain('pointer-coarse:max-md:h-11')
   })
 
-  it('offers chips on an empty draft only, and a chip sends its command once', async () => {
+  it('draws no chip row, and keeps no room for one, until the user defines quick prompts', async () => {
     seedChat()
+    renderAt('/manager/global')
+    await screen.findByRole('heading', { name: 'Global Manager' })
+    fireEvent.change(composer(), { target: { value: '' } })
+    expect(document.querySelector('[data-slot="manager-chips"]')).toBeNull()
+  })
+
+  it('offers the user\'s own chips on an empty draft only, and a chip sends its prompt once', async () => {
+    seedChat({ quickPrompts: [{ label: 'Standup', prompt: 'Write my standup.' }, { label: 'Check', prompt: '/check' }] })
     renderAt('/manager/global')
     await screen.findByRole('heading', { name: 'Global Manager' })
     const chips = () => [...document.querySelectorAll('[data-slot="manager-chips"] button')].map((chip) => chip.textContent)
     fireEvent.change(composer(), { target: { value: 'x' } })
     expect(chips()).toEqual([])
     fireEvent.change(composer(), { target: { value: '' } })
-    expect(chips()).toEqual(['status', 'attention', 'prs'])
-    const chip = screen.getByRole('button', { name: /^attention/ })
+    expect(chips()).toEqual(['Standup', 'Check'])
+    const chip = screen.getByRole('button', { name: 'Standup' })
     fireEvent.click(chip)
     fireEvent.click(chip)
-    await waitFor(() => expect(posted('/global/messages')[0]?.body).toEqual({ text: 'What needs my attention right now?' }))
+    await waitFor(() => expect(posted('/global/messages')[0]?.body).toEqual({ text: 'Write my standup.', idempotencyKey: SEND_KEY }))
     expect(posted('/global/messages')).toHaveLength(1)
+  })
+
+  it('a chip spelling a / command runs the command', async () => {
+    seedChat({ quickPrompts: [{ label: 'Check', prompt: '/check' }] })
+    renderAt('/manager/global')
+    await screen.findByRole('heading', { name: 'Global Manager' })
+    fireEvent.click(screen.getByRole('button', { name: 'Check' }))
+    await waitFor(() => expect(posted('/global/check')).toHaveLength(1))
+    expect(posted('/global/messages')).toHaveLength(0)
+  })
+
+  it('saves prompt buttons from the gear', async () => {
+    seedChat()
+    renderAt('/manager/global')
+    fireEvent.click(await screen.findByRole('button', { name: 'Manager settings' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Prompt buttons…' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Add prompt button' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Button label' }), { target: { value: ' Standup ' } })
+    fireEvent.change(screen.getByRole('textbox', { name: 'Prompt' }), { target: { value: 'Write my standup.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(calls.find((call) => call.method === 'PATCH')?.body).toEqual({ quickPrompts: [{ label: 'Standup', prompt: 'Write my standup.' }] }))
+  })
+
+  it('a failed reply says what to do and offers to send the question again', async () => {
+    server.messages = [userMessage(1, 'status please'), assistantMessage(2, { text: '', error: 'Sign in to Claude Code again.' })]
+    renderAt('/manager/global')
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(posted('/global/messages')[0]?.body).toEqual({ text: 'status please', idempotencyKey: SEND_KEY }))
+  })
+
+  it('offers no retry once a newer reply landed, or for a background check', async () => {
+    server.messages = [
+      userMessage(1, 'status please'),
+      assistantMessage(2, { text: '', error: 'Sign in to Claude Code again.' }),
+      userMessage(3, 'again'),
+      assistantMessage(4, { text: 'Fine now.' }),
+      assistantMessage(5, { text: '', turn: 'watch', error: 'Old watch failure' }),
+    ]
+    renderAt('/manager/global')
+    await screen.findByText('Fine now.')
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
   })
 
   it('hides the Refresh footer while the keyboard is open', async () => {
@@ -712,6 +963,29 @@ describe('/manager/:id', () => {
     expect(box.scrollTop).toBe(720)
   })
 
+  it('comes back to where the reader left it, with its older pages, after a task opened from it', async () => {
+    seedChat()
+    const client = renderAt(['/start', '/manager/global'])
+    await screen.findByText('Reply body')
+    const box = () => document.querySelector<HTMLElement>('[data-slot="manager-transcript"]')!
+    Object.defineProperty(box(), 'scrollHeight', { value: 2000, configurable: true })
+    Object.defineProperty(box(), 'clientHeight', { value: 500, configurable: true })
+    box().scrollTop = 1500
+    fireEvent.scroll(box())
+    box().scrollTop = 600
+    fireEvent.scroll(box())
+    const pages = client.getQueryData<{ pages: unknown[] }>(managerKeys.messages('global'))!
+    client.setQueryData(managerKeys.messages('global'), { pages: [...pages.pages, pages.pages[0]], pageParams: [undefined, 'older'] })
+    // Away to another page (`/start` stands in for a task) and back.
+    fireEvent.click(screen.getByTestId('history-back'))
+    await waitFor(() => expect(screen.getByTestId('at').textContent).toBe('/start'))
+    expect(client.getQueryData<{ pages: unknown[] }>(managerKeys.messages('global'))!.pages).toHaveLength(2)
+    fireEvent.click(screen.getByTestId('history-forward'))
+    await screen.findAllByText('Reply body')
+    expect(box().scrollTop).toBe(600)
+    expect(screen.getByRole('button', { name: 'Scroll to bottom' })).toBeTruthy()
+  })
+
   it('keeps a reader at the tail pinned when the composer grows, even if a scroll lands first', async () => {
     seedChat()
     renderAt('/manager/global')
@@ -783,14 +1057,14 @@ describe('/manager/:id', () => {
     renderAt('/manager/global')
     await screen.findByRole('heading', { name: 'Global Manager' })
     send('hello there')
-    await waitFor(() => expect(posted('/global/messages')[0]?.body).toEqual({ text: 'hello there' }))
+    await waitFor(() => expect(posted('/global/messages')[0]?.body).toEqual({ text: 'hello there', idempotencyKey: SEND_KEY }))
   })
 
   it('expands a prompt command and routes /check and /stop', async () => {
     renderAt('/manager/global')
     await screen.findByRole('heading', { name: 'Global Manager' })
     send('/status')
-    await waitFor(() => expect(posted('/global/messages')[0]?.body).toEqual({ text: 'Give me a short status of my connected projects.' }))
+    await waitFor(() => expect(posted('/global/messages')[0]?.body).toEqual({ text: 'Give me a short status of my connected projects.', idempotencyKey: SEND_KEY }))
     await waitFor(() => expect(composer().value).toBe(''))
     send('/check')
     await waitFor(() => expect(posted('/global/check')).toHaveLength(1))
@@ -852,13 +1126,14 @@ describe('/manager/:id', () => {
   const chips = () => document.querySelector('[data-slot="manager-chips"]')
 
   it('hides the chips while a question waits, and spaces them above the composer otherwise', async () => {
+    server.managers = [managerFixture({ quickPrompts: [{ label: 'Standup', prompt: 'Write my standup.' }] })]
     server.messages = [userMessage(1), assistantMessage(2, { text: 'Two decisions.', ask })]
     renderAt('/manager/global')
     await screen.findByRole('button', { name: 'Send answer' })
     fireEvent.change(composer(), { target: { value: '' } })
     expect(chips()).toBeNull()
     cleanup()
-    seedChat()
+    seedChat({ quickPrompts: [{ label: 'Standup', prompt: 'Write my standup.' }] })
     renderAt('/manager/global')
     await screen.findByRole('heading', { name: 'Global Manager' })
     fireEvent.change(composer(), { target: { value: '' } })
@@ -878,7 +1153,7 @@ describe('/manager/:id', () => {
   })
 
   it('hides the chips while an approval waits', async () => {
-    seedChat({ pendingActions: 1 })
+    seedChat({ pendingActions: 1, quickPrompts: [{ label: 'Standup', prompt: 'Write my standup.' }] })
     server.messages = [actionMessage(3)]
     renderAt('/manager/global')
     await screen.findByRole('button', { name: 'Approve' })

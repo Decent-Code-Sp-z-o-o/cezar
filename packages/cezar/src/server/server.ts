@@ -41,6 +41,8 @@ import {
   managerTaskDetailQuerySchema,
   managerTaskMessageInputSchema,
   managerFollowTaskInputSchema,
+  managerCancelTaskInputSchema,
+  managerRetryTaskInputSchema,
   runsListQuerySchema,
   managerAttachmentParamSchema,
   sendManagerMessageInputSchema,
@@ -130,6 +132,7 @@ import {
   type AttachmentEntry,
   type AttachmentInput,
   continueInputSchema,
+  cancelRunInputSchema,
   createRunInputSchema,
   type ContinueResponse,
   deleteUploadResponseSchema,
@@ -186,6 +189,7 @@ import { currentUsage, currentTimedUsage, onUsage } from '../core/process-usage.
 import { DashboardReader } from '../workspace/dashboard.ts';
 import { dashboardRoutes } from './dashboard.ts';
 import { WORKFLOWS_DIR, loadWorkflows } from '../workflows/load.ts';
+import { workflowCapabilities } from '../workflows/capabilities.ts';
 import {
   NODE_CATALOG,
   graphIssues,
@@ -208,6 +212,8 @@ import { discoverSkills } from '../skills.ts';
 import { SkillsUpdateConflictError, SkillsUpdateCoordinator, SkillsUpdateService, type SkillsUpdateState } from '../skills-update.ts';
 import { selfUpdateApplyRequestSchema, selfUpdateChannelRequestSchema, selfUpdateDevelopmentQuerySchema } from '@open-mercato/cezar-contract';
 import { SelfUpdateBusyError, SelfUpdateService } from '../self-update/service.ts';
+import { BUILD_HEADER, readWebBuildId } from './build-identity.ts';
+// StarCountReader stays removed on this fork — the star ask was cut (commit fa191df1).
 import { DesignProxies } from './preview/design-proxy.ts';
 import { getTeamSkillsCached, isSafeRef, refreshTeamSkills, safeRemoteFor, waitForTeamSkills } from '../skills-remote.ts';
 import { appendHandoffHeartbeat, handoffProgressExcerpt, readHandoff } from '../handoff.ts';
@@ -536,6 +542,10 @@ export interface ServerDeps {
    *  the CLI, which knows the entry file, the port and how to restart; absent in tests and for
    *  bare `createApp` callers, where the family answers a read-only "not available" status. */
   selfUpdate?: SelfUpdateService;
+  /** The cockpit build id sent as `x-cezar-build`; defaults to the one stamped in `web/dist`
+   *  at boot. Tests pin it (null = no header). */
+  webBuildId?: string | null;
+  // starCount stays removed on this fork — the star ask was cut (commit fa191df1).
   /** The Design Mode proxies behind `POST /api/v1/preview/design-proxy` (src/server/preview/).
    *  Injected by tests that need to close the listeners they opened. */
   designProxies?: DesignProxies;
@@ -1071,6 +1081,7 @@ const messageSchema = z
 // Run ids are unique across projects, so one workspace-wide receipt book serves every mount.
 const messageReceipts = new MessageReceipts<MessageResponse>();
 const continueReceipts = new MessageReceipts<ContinueResponse>();
+const managerSendReceipts = new MessageReceipts<{ ok: true; attachments: number }>();
 
 // PATCH semantics are load-bearing here: an omitted field keeps its current value.
 // In particular, the cockpit edits text without re-uploading existing attachments.
@@ -1909,6 +1920,19 @@ export function createApp(deps: ServerDeps) {
   const webDir = resolveWebDir();
   const distDir = join(webDir, 'dist');
   const HTML_TYPE = 'text/html; charset=utf-8';
+  // The build these routes shipped with, read ONCE: the shell below is re-read per request, so
+  // after an in-place update this differs from what the cockpit loaded and it can say so.
+  const bootBuild = deps.webBuildId !== undefined ? deps.webBuildId : readWebBuildId(distDir);
+  if (bootBuild) {
+    app.use('/api/*', async (c, next) => {
+      await next();
+      try {
+        c.res.headers.set(BUILD_HEADER, bootBuild);
+      } catch {
+        // Immutable headers (a proxied Response) — the next response carries it.
+      }
+    });
+  }
   const staticFile = (name: string, type: string, headers?: Record<string, string>) => (c: Context): Response => {
     // Read per request — the files are tiny and this keeps dev iteration live.
     //
@@ -4181,7 +4205,10 @@ export function createApp(deps: ServerDeps) {
   // table and the versioned `v1` one — see `healthRoutes` for why the chain
   // shape (not the statement shape) is what carries the types.
   const workflowsRoutes = new Hono<ProjectApiEnv>()
-    .get('/workflows', async (c) => c.json(await loadWorkflows(c.get('project').root)))
+    .get('/workflows', async (c) => {
+      const { workflows, issues } = await loadWorkflows(c.get('project').root);
+      return c.json({ workflows: workflows.map((w) => ({ ...w, capabilities: workflowCapabilities(w, workflows) })), issues });
+    })
 
     // Save an approved plan as a reusable chain (spec 008): YAML in
     // `.ai/cezar/workflows/<slug>.yaml` — from then on it's in the dropdown
@@ -5250,7 +5277,7 @@ export function createApp(deps: ServerDeps) {
     })
 
     .post('/runs', jsonZodValidator(createRunInputSchema), async (c) => {
-      const { root: repoRoot, dataDir, manager } = c.get('project');
+      const { root: repoRoot, dataDir, manager, store } = c.get('project');
       const parsed = { data: c.req.valid('json') };
       if (agentModelsLocked(repoRoot) && (parsed.data.model?.trim() || parsed.data.reasoningEffort?.trim())) {
         return c.json({ error: AGENT_MODELS_LOCKED_ERROR }, 409);
@@ -5337,8 +5364,9 @@ export function createApp(deps: ServerDeps) {
         return c.json({ runs }, 201);
       }
       const run = manager.startRun(workflow, input);
+      if (parsed.data.startedByManager) store.updateRun(run.id, { startedByManager: parsed.data.startedByManager });
       if (parsed.data.todoId) await noteTodoStarted(dataDir, parsed.data.todoId, run.id);
-      return c.json(run, 201);
+      return c.json(store.getRun(run.id) ?? run, 201);
     })
 
     .get('/runs/:id', (c) => {
@@ -5417,11 +5445,16 @@ export function createApp(deps: ServerDeps) {
       return c.json(store.getRun(id));
     })
 
-    .post('/runs/:id/cancel', (c) => {
+    .post('/runs/:id/cancel', jsonZodValidator(cancelRunInputSchema, { absent: ({}) }), (c) => {
       const { store, manager } = c.get('project');
       const id = c.req.param('id');
       if (!store.getRun(id)) return c.json({ error: 'not found' }, 404);
+      const { reason, cancelledBy } = c.req.valid('json');
       const cancelled = manager.cancel(id);
+      // Kept only on a stop that happened: a settled run's outcome is not rewritten.
+      if (cancelled && (reason || cancelledBy)) {
+        store.updateRun(id, { ...(reason ? { cancelReason: reason } : {}), ...(cancelledBy ? { cancelledBy } : {}) });
+      }
       return c.json({ cancelled });
     })
 
@@ -8910,13 +8943,21 @@ export function createApp(deps: ServerDeps) {
       const { id } = c.req.valid('param');
       return managerStore.get(id) ? c.json(managerEngine.messages(id, c.req.valid('query'))) : c.json(MANAGER_NOT_FOUND, 404);
     })
-    .post('/workspace/managers/:id/messages', paramZodValidator(managerIdParamSchema), jsonZodValidator(sendManagerMessageInputSchema), (c) => {
-      const { text, images, askId } = c.req.valid('json');
-      const attachments = readAttachments(images ?? []);
-      if (typeof attachments === 'string') return c.json({ error: attachments }, 400);
-      return managerEngine.send(c.req.valid('param').id, text, attachments, askId)
-        ? c.json({ ok: true as const, attachments: attachments.length })
-        : c.json(MANAGER_NOT_FOUND, 404);
+    .post('/workspace/managers/:id/messages', paramZodValidator(managerIdParamSchema), jsonZodValidator(sendManagerMessageInputSchema), async (c) => {
+      const { text, images, askId, idempotencyKey } = c.req.valid('json');
+      const { id } = c.req.valid('param');
+      // Claimed before the uploads are read: a landed send consumed them, so its resend would 400.
+      const receipt = idempotencyKey ? await managerSendReceipts.claim(`${id}:${idempotencyKey}`) : undefined;
+      if (receipt && 'prior' in receipt) return c.json(receipt.prior);
+      let answered: { ok: true; attachments: number } | undefined;
+      try {
+        const attachments = readAttachments(images ?? []);
+        if (typeof attachments === 'string') return c.json({ error: attachments }, 400);
+        if (!managerEngine.send(id, text, attachments, askId)) return c.json(MANAGER_NOT_FOUND, 404);
+        return c.json((answered = { ok: true as const, attachments: attachments.length }));
+      } finally {
+        if (receipt) receipt.settle(answered);
+      }
     })
     .get('/workspace/managers/:id/attachments/:file', paramZodValidator(managerAttachmentParamSchema), (c) => {
       const { id, file } = c.req.valid('param');
@@ -8965,6 +9006,14 @@ export function createApp(deps: ServerDeps) {
     .post('/workspace/managers/:id/follows', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerFollowTaskInputSchema), async (c) => {
       const followed = await managerEngine.followTask(c.req.valid('param').id, c.req.valid('json'));
       return 'error' in followed ? c.json({ error: followed.error }, followed.status) : c.json(followed);
+    })
+    .post('/workspace/managers/:id/task-cancel', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerCancelTaskInputSchema), async (c) => {
+      const cancelled = await managerEngine.cancelTask(c.req.valid('param').id, c.req.valid('json'));
+      return 'error' in cancelled ? c.json({ error: cancelled.error }, cancelled.status) : c.json(cancelled);
+    })
+    .post('/workspace/managers/:id/task-retry', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerRetryTaskInputSchema), async (c) => {
+      const created = await managerEngine.retryTask(c.req.valid('param').id, c.req.valid('json'));
+      return 'error' in created ? c.json({ error: created.error }, created.status) : c.json(created, 201);
     })
     .post('/workspace/managers/:id/actions', paramZodValidator(managerIdParamSchema), jsonZodValidator(managerProposeActionInputSchema), async (c) => {
       const proposed = await managerEngine.propose(c.req.valid('param').id, c.req.valid('json'));

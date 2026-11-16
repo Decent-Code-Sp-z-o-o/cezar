@@ -15,14 +15,25 @@ export const isPhone = (): boolean =>
 /** The native shell announces itself in its User-Agent (spec 2026-10-31-managers, Phones). */
 export const isCezarShell = (): boolean => /\bCezarMobile\//.test(navigator.userAgent)
 
+/** Asks the shell for something by a `cezar://` navigation it cancels; outside the shell, nothing. */
+export const shellRequest = {
+  open(url: `cezar://${string}`): void {
+    if (isCezarShell()) window.location.assign(url)
+  },
+}
+
 function isInstalled(): boolean {
   const installed = typeof matchMedia === 'function' && matchMedia('(display-mode: standalone)').matches
   // iOS home-screen apps report this even where the media query lags behind.
   return installed || (navigator as { standalone?: boolean }).standalone === true
 }
 
-/** The shell and a phone PWA only: a browser tab has its own bottom bar. */
-export const showsBottomBar = (): boolean => isPhone() && (isCezarShell() || isInstalled())
+/**
+ * The phone navigation: the CezarBot shell at any size (an iPad too, in split view or landscape),
+ * and a phone PWA. A browser tab keeps the breakpoints: it has its own bottom bar, and iPadOS
+ * Safari asks for the desktop site.
+ */
+export const showsBottomBar = (): boolean => isCezarShell() || (isPhone() && isInstalled())
 
 let firstLocationKey: string | undefined
 

@@ -9,6 +9,7 @@ import { CommandPalette } from '@/components/command-palette'
 import { TaskPalette } from '@/components/task-palette/task-palette'
 import { ListViewProvider } from '@/components/list-view'
 import { HostUsageWidget } from '@/components/host-usage-widget'
+import { BuildSkewBanner } from '@/components/build-skew-banner'
 import { ProviderBannerContainer } from '@/components/provider-banner-container'
 import { ConnectionBanner } from '@/components/cache-status'
 import { ProjectSwitcher } from '@/components/project-switcher'
@@ -212,7 +213,8 @@ export const AppShellContainer = memo(function AppShellContainer({ children }: {
           },
     [globalSettings, navProjectId, projectId, navProject?.name, projectName, registry?.projects],
   )
-  const banner = useMemo(() => <><ConnectionBanner /><ProviderBannerContainer /></>, [])
+  // TelemetryConsentBanner stays removed on this fork — the cockpit never asks for consent.
+  const banner = useMemo(() => <><ConnectionBanner /><BuildSkewBanner /><ProviderBannerContainer /></>, [])
   const currentTasks = useMemo(() => <CurrentTasksContainer />, [])
   // The machine glance lives in the footer's "⋯" menu now, so it mounts only while that is open;
   // its own wrapper still gates the viewport and transport (nothing below `md` or in remote).

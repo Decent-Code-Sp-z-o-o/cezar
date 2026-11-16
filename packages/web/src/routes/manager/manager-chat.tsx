@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { ArrowDownIcon, ArrowLeftIcon, BotIcon, LoaderCircleIcon, PanelRightIcon, RefreshCwIcon } from 'lucide-react'
+import { ArrowDownIcon, ArrowLeftIcon, BotIcon, ListChecksIcon, LoaderCircleIcon, PanelRightIcon, RefreshCwIcon } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router'
 
@@ -20,7 +20,7 @@ import {
 } from '@/api/managers'
 import { useHealth, useProjects } from '@/api/queries'
 import type { AttachmentEntry } from '@open-mercato/cezar-api-client'
-import { useShellManagerMode } from '@/components/app-shell'
+import { useShellManagerMode, useShellTasksTab } from '@/components/app-shell'
 import { cachedAt } from '@/api/query-persist'
 import { CacheStatusChip } from '@/components/cache-status'
 import { CenteredState } from '@/components/centered-state'
@@ -36,11 +36,13 @@ import {
   needsYouCount,
   needsYouLabel,
   parseManagerCommand,
+  retryOf,
   streamingReply,
   turnKindLabel,
   watchingLine,
 } from '@/lib/managers'
 import { useKeyboardInsetVar, useKeyboardOpen } from '@/lib/keyboard-inset'
+import { useMediaQuery } from '@/lib/use-media-query'
 import { useNow } from '@/lib/use-now'
 import { cn } from '@/lib/utils'
 import { trackManagerMessageSent, trackManagerQuestionAnswered, useManagerChatOpened } from '@/lib/manager-telemetry'
@@ -54,7 +56,7 @@ import { answersShownOnCard, ManagerChatActionsContext, ManagerMessageRow, PrTit
 import { ModelPicker, type ManagerPatch } from './manager-pickers'
 import { ManagerSettings, pickModel, useCheckNow, type ManagerSettingsHandle } from './manager-settings'
 import { ManagerListRail } from './manager-sidebar'
-import { WatchingPanel } from './manager-watching'
+import { startedTaskCount, WatchingPanel, WatchingSheet } from './manager-watching'
 
 /** Older history loads this far before the reader reaches the top. */
 const HISTORY_SLACK_PX = 400
@@ -64,7 +66,6 @@ const HISTORY_SLACK_PX = 400
 const STOP_AFTER_SEND_GUARD_MS = 600
 
 /** What an empty draft offers on a phone, where typing `/` is slow (mobile spec, Composer). */
-const CHIP_COMMANDS = MANAGER_COMMANDS.filter(({ name }) => ['status', 'attention', 'prs'].includes(name))
 
 /** Per-manager drafts for the session: switching chats must not eat what was typed. */
 const drafts = new Map<string, string>()
@@ -74,6 +75,12 @@ const OPEN_QUESTION = '[data-slot="manager-ask"][data-resolved="false"]'
 
 /** A per-viewer convenience: the Watching panel folded stays folded on this browser. */
 const WATCHING_KEY = 'cez.manager.watching'
+
+/** Below `lg` the panel is a sheet, open while the URL says so: Back and the edge swipe close it. */
+const WATCHING_PARAM = 'watching'
+const WATCHING_PUSHED = 'managerWatchingPushed'
+/** Tailwind's `lg`: the column shows, so a `?watching=1` there must not mount the sheet's modal overlay. */
+const WIDE_QUERY = '(min-width: 64rem)'
 
 /**
  * The transcript's scrolling: follow the tail while pinned, keep the reader's place when older
@@ -93,9 +100,17 @@ function rowAtTop(box: HTMLElement): { row: Element; offset: number } | null {
   return null
 }
 
-function useChatScroll(messages: readonly ManagerMessage[], onNearTop: () => void) {
+/** A reader's place in each chat they left scrolled up, so a task opened from it comes back to it. */
+const leftAt = new Map<string, number>()
+
+export function forgetChatPlaces(): void {
+  leftAt.clear()
+}
+
+function useChatScroll(id: string, messages: readonly ManagerMessage[], onNearTop: () => void) {
   const ref = useRef<HTMLElement>(null)
   const pinned = useRef(true)
+  const restored = useRef(false)
   const previous = useRef<{ first: string | undefined; height: number }>({ first: undefined, height: 0 })
   const [away, setAway] = useState(false)
   // A reader away from the tail keeps this row where it was. Older pages land above it and rows
@@ -118,10 +133,23 @@ function useChatScroll(messages: readonly ManagerMessage[], onNearTop: () => voi
     if (!box) return
     const first = messages[0]?.id
     const { first: lastFirst, height } = previous.current
+    const saved = leftAt.get(id)
+    if (!restored.current && messages.length > 0) {
+      restored.current = true
+      if (saved !== undefined) {
+        pinned.current = false
+        box.scrollTop = saved
+        lastTop.current = box.scrollTop
+        anchor.current = rowAtTop(box)
+        setAway(true)
+        previous.current = { first, height: box.scrollHeight }
+        return
+      }
+    }
     if (pinned.current) box.scrollTop = box.scrollHeight
     else if (!keepPlace(box) && lastFirst !== undefined && first !== lastFirst) box.scrollTop += box.scrollHeight - height
     previous.current = { first, height: box.scrollHeight }
-  }, [messages, keepPlace])
+  }, [id, messages, keepPlace])
 
   // Rows grow after their first paint (markdown, session cards): a pinned reader stays at the
   // tail, any other keeps its row.
@@ -172,18 +200,21 @@ function useChatScroll(messages: readonly ManagerMessage[], onNearTop: () => voi
     lastTop.current = box.scrollTop
     pinned.current = isNearBottom(box, 80)
     anchor.current = pinned.current ? null : rowAtTop(box)
+    if (pinned.current) leftAt.delete(id)
+    else leftAt.set(id, box.scrollTop)
     setAway(!pinned.current)
     if (box.scrollTop < HISTORY_SLACK_PX) onNearTop()
-  }, [onNearTop])
+  }, [id, onNearTop])
 
   const jump = useCallback(() => {
     const box = ref.current
     if (!box) return
     pinned.current = true
     anchor.current = null
+    leftAt.delete(id)
     setAway(false)
     box.scrollTop = box.scrollHeight
-  }, [])
+  }, [id])
 
   // The keyboard shrinks the box, which the content's ResizeObserver cannot see.
   const restick = useCallback(() => {
@@ -348,6 +379,34 @@ function useChatRecovery(chat: ReturnType<typeof useManagerChat>, id: string) {
   }, [failed, refetch])
 }
 
+/**
+ * The phone sheet's open state lives in history: opening pushes `?watching=1`, so the system Back
+ * (Android, the iOS edge swipe) pops it shut instead of leaving the chat. Closing from the sheet
+ * pops our own entry, or drops the param in place when the URL arrived with it.
+ */
+function useWatchingSheet(): [boolean, (open: boolean) => void] {
+  const location = useLocation()
+  const navigate = useNavigate()
+  const open = new URLSearchParams(location.search).get(WATCHING_PARAM) === '1'
+  const pushed = (location.state as Record<string, unknown> | null)?.[WATCHING_PUSHED] === true
+  const set = useCallback((next: boolean) => {
+    const params = new URLSearchParams(location.search)
+    if (next === open) return
+    if (next) {
+      params.set(WATCHING_PARAM, '1')
+      const state = { ...(location.state as Record<string, unknown> | null), [WATCHING_PUSHED]: true }
+      void navigate({ pathname: location.pathname, search: `?${params}` }, { state })
+    } else if (pushed) {
+      void navigate(-1)
+    } else {
+      params.delete(WATCHING_PARAM)
+      const search = params.toString()
+      void navigate({ pathname: location.pathname, search: search ? `?${search}` : '' }, { replace: true, state: location.state })
+    }
+  }, [location.pathname, location.search, location.state, navigate, open, pushed])
+  return [open, set]
+}
+
 const watchingListeners = new Set<() => void>()
 
 function readWatchingPref(): boolean {
@@ -425,8 +484,9 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
   useHideShellTopBar()
   useManagerChatOpened(id)
   const queryClient = useQueryClient()
-  // Coming back re-mounts every cached row: 2.4 s for 1,500. Older pages reload on scroll.
-  useEffect(() => () => trimManagerChat(queryClient, id), [id, queryClient])
+  // Coming back re-mounts every cached row: 2.4 s for 1,500. Older pages reload on scroll. A
+  // reader left scrolled up keeps them, or their place would not be there to come back to.
+  useEffect(() => () => { if (!leftAt.has(id)) trimManagerChat(queryClient, id) }, [id, queryClient])
   const keyboardOpen = useKeyboardOpen()
   const location = useLocation()
   // Read once: Composer's autoFocus is mount-only, and a later render must not re-ask.
@@ -436,7 +496,7 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
   const loadOlder = useCallback(() => {
     if (hasNextPage && !isFetchingNextPage) void fetchNextPage()
   }, [fetchNextPage, hasNextPage, isFetchingNextPage])
-  const scroll = useChatScroll(chat.messages, loadOlder)
+  const scroll = useChatScroll(id, chat.messages, loadOlder)
   useKeyboardInsetVar(scroll.restick)
   // Recovery unmounts Retry: a keyboard user who was on it lands in the transcript, not on <body>.
   const retryFocused = useRef(false)
@@ -465,6 +525,20 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
   const settings = useRef<ManagerSettingsHandle>(null)
   const [watchingOpen, setWatchingOpen] = useWatchingOpen()
   const watchingId = `manager-watching-${id}`
+  const [sheetParam, setSheetOpen] = useWatchingSheet()
+  // The bottom bar's Tasks is the one way in: no column, and the sheet at every width (a tablet).
+  const tasksTab = useShellTasksTab()
+  // CezarBot's bar is there at every width; a phone PWA's only below `md`.
+  const barEverywhere = tasksTab?.everyWidth === true
+  const wide = useMediaQuery(WIDE_QUERY) && !barEverywhere
+  const sheetOpen = sheetParam && !wide
+  const startedCount = useMemo(() => startedTaskCount(chat.messages), [chat.messages])
+  const openSheet = useRef(setSheetOpen)
+  openSheet.current = setSheetOpen
+  useEffect(() => {
+    tasksTab?.publish({ count: startedCount, expanded: sheetOpen, open: () => openSheet.current(true) })
+  }, [tasksTab, startedCount, sheetOpen])
+  useEffect(() => () => tasksTab?.publish(null), [tasksTab])
 
   const onPatch = useCallback((patch: ManagerPatch) => {
     update.mutate(patch, { onError: (error) => toast(error.message, { tone: 'danger' }) })
@@ -512,10 +586,15 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
   const submit = (text: string, attachments: AttachmentEntry[]) => deliver(text, attachments, 'composer')
 
   // A chip stays drawn after a tap, so a double tap must not spend a second turn.
-  const sendChip = (name: string) => {
+  const sendChip = (prompt: string) => {
     if (Date.now() - lastSent.current < STOP_AFTER_SEND_GUARD_MS) return
-    void deliver(`/${name}`, [], 'chip').catch((error: unknown) => toast(error instanceof Error ? error.message : String(error), { tone: 'danger' }))
+    void deliver(prompt, [], 'chip').catch((error: unknown) => toast(error instanceof Error ? error.message : String(error), { tone: 'danger' }))
   }
+  const quickPrompts = manager.quickPrompts ?? []
+  const retry = useMemo(() => (working ? undefined : retryOf(chat.messages)), [working, chat.messages])
+  const resend = useCallback((text: string) => {
+    void sendManagerMessage(id, text, []).catch((error: unknown) => toast(error instanceof Error ? error.message : String(error), { tone: 'danger' }))
+  }, [id])
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1">
@@ -538,7 +617,7 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
           <RefreshCwIcon aria-hidden="true" className="size-3.5" />
           Check now
         </Button>
-        <Button
+        {barEverywhere ? null : <Button
           variant="ghost"
           size="icon-sm"
           className="max-lg:hidden"
@@ -549,7 +628,24 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
           onClick={() => setWatchingOpen(!watchingOpen)}
         >
           <PanelRightIcon aria-hidden="true" />
-        </Button>
+        </Button>}
+        {barEverywhere ? null : <Button
+          variant="ghost"
+          size="icon"
+          className={cn('relative shrink-0 max-md:size-11 lg:hidden', tasksTab && 'max-md:hidden')}
+          aria-label={startedCount > 0 ? `Tasks and watching, ${startedCount} tasks` : 'Tasks and watching'}
+          aria-haspopup="dialog"
+          aria-expanded={sheetOpen}
+          data-slot="manager-watching-sheet-toggle"
+          onClick={() => setSheetOpen(true)}
+        >
+          <ListChecksIcon aria-hidden="true" />
+          {startedCount > 0 ? (
+            <span aria-hidden="true" className="absolute top-1.5 right-1.5 flex size-4 items-center justify-center rounded-full bg-primary text-micro font-semibold text-primary-foreground tabular-nums">
+              {startedCount}
+            </span>
+          ) : null}
+        </Button>}
         <ManagerSettings ref={settings} manager={manager} onPatch={onPatch} />
       </header>
 
@@ -634,6 +730,7 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
                   onDecide={onDecide}
                   projects={connected}
                   answerOnCard={onCard.has(chat.messages[index + 1]?.id ?? '')}
+                  {...(retry?.messageId === message.id ? { onRetry: () => resend(retry.text) } : {})}
                 />
               )))}
             </PrTitlesContext.Provider>
@@ -656,19 +753,36 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
             </button>
           ) : null}
         </div>
-        {draft.trim() === '' && !asking ? (
-          <div data-slot="manager-chips" className="flex gap-1.5 pt-1 pb-2.5 md:hidden">
-            {CHIP_COMMANDS.map(({ name, description }) => (
+        {/* The user's own prompts (gear → Prompt buttons), plus the phone's Tasks chip; neither, no row and no room kept. */}
+        {(quickPrompts.length > 0 || (startedCount > 0 && !tasksTab)) && draft.trim() === '' && !asking ? (
+          // Scrolls sideways rather than wrapping: a narrow phone keeps one row above the composer.
+          <div data-slot="manager-chips" className={cn('flex gap-1.5 overflow-x-auto pt-1 pb-2.5 [scrollbar-width:none]', quickPrompts.length === 0 && 'md:hidden')}>
+            {startedCount > 0 && !tasksTab ? (
+              // The thumb's way to the tasks: the header button sits out of reach (design: one thumb).
               <Button
-                key={name}
                 type="button"
                 variant="outline"
                 size="sm"
-                aria-label={`${name}: ${description}`}
-                className="rounded-full pointer-coarse:h-11 pointer-coarse:px-4"
-                onClick={() => sendChip(name)}
+                aria-haspopup="dialog"
+                data-slot="manager-chip-tasks"
+                className="shrink-0 rounded-full pointer-coarse:h-11 pointer-coarse:px-4 md:hidden"
+                onClick={() => setSheetOpen(true)}
               >
-                {name}
+                <ListChecksIcon aria-hidden="true" />
+                Tasks · {startedCount}
+              </Button>
+            ) : null}
+            {quickPrompts.map(({ label, prompt }, index) => (
+              <Button
+                key={`${index}-${label}`}
+                type="button"
+                variant="outline"
+                size="sm"
+                title={prompt}
+                className="shrink-0 rounded-full pointer-coarse:h-11 pointer-coarse:px-4"
+                onClick={() => sendChip(prompt)}
+              >
+                {label}
               </Button>
             ))}
           </div>
@@ -709,7 +823,7 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
         )}
       </div>
     </div>
-    {watchingOpen ? (
+    {watchingOpen && !barEverywhere ? (
       <WatchingPanel
         id={watchingId}
         manager={manager}
@@ -719,6 +833,19 @@ function ManagerChat({ manager }: { manager: ManagerSummary }) {
         onAddJob={() => settings.current?.openJobs()}
       />
     ) : null}
+    <WatchingSheet
+      open={sheetOpen}
+      everyWidth={barEverywhere}
+      onOpenChange={setSheetOpen}
+      manager={manager}
+      messages={chat.messages}
+      loadedAll={chat.data !== undefined && !hasNextPage}
+      onPatch={onPatch}
+      onAddJob={() => {
+        setSheetOpen(false)
+        settings.current?.openJobs()
+      }}
+    />
     </div>
   )
 }

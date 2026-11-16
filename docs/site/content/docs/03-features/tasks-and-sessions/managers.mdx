@@ -81,6 +81,8 @@ Type `/` in the chat for commands:
 
 The manager handles one turn at a time. Messages you send during a turn run next, folded into one turn. A manager runs only for a turn, so an idle chat costs nothing and survives a restart. A turn that runs for 30 minutes without finishing is stopped with an error, so a stuck agent never holds the chat.
 
+If a turn fails, the chat says what happened and what to do, for example *Sign in to Claude Code again* or *Usage limit reached until 14:00*, with **Try again** to send your message again. A passing failure, such as a dropped connection or busy servers, is retried once after a short pause before you see anything, and a conversation the agent can no longer resume restarts fresh with a recap. A turn that already ran a command is never retried, so nothing runs twice.
+
 If a turn hits a provider usage limit and the provider gives a reset time, the chat shows when the manager resumes instead of an error. Until then, the manager runs no watch checks or jobs. When the limit resets, it sends your message again, and any job the limit stopped runs again. A message you send before then runs right away, together with the waiting one. **Don't resume**, or `/stop`, cancels the replay. Turning off **Auto-resume after a usage limit** in Settings → Resources makes a usage limit show as a normal error again.
 
 On a desktop, Enter sends and Shift+Enter starts a new line.
@@ -95,7 +97,17 @@ Below tablet width the chat keeps to one header row, with back, the manager's na
 
 On a phone, the keyboard's return key starts a new line and only **Send** sends. With a hardware keyboard attached to a phone or tablet, ⌘+Enter or Ctrl+Enter sends. This applies to task threads too.
 
-With an empty draft and nothing waiting on you, **status**, **attention** and **prs** chips sit above the composer. A tap sends that command right away. On a phone, Refresh lives in the gear menu, and a spinner beside the manager's name shows while it works.
+On a phone, Refresh lives in the gear menu, and a spinner beside the manager's name shows while it works.
+
+### Prompt buttons
+
+**Prompt buttons…** in the gear menu holds up to six buttons of your own, each a short label and the prompt it sends. They sit above the composer while the draft is empty and nothing waits on you, and a tap sends that prompt right away. A prompt that spells a `/` command, such as `/check`, runs that command. A manager has none until you add some, and with none there is no button row at all. Prompt buttons belong to the manager, like its jobs, because a manager spans projects.
+
+The desktop's **Watching** panel is a sheet on a phone and a narrow window: the tasks the manager started come first, then the projects it watches, its last check and its jobs. Open it from the list icon beside the gear or, once a reply has started tasks, the **Tasks** chip above the composer. Back, or the edge swipe on iOS, closes it.
+
+The tasks list shows the most recent few. **View all (N)** below it opens the global Tasks table filtered to every task the manager started or follows, across its projects, as a **Started by** facet you can share by URL or clear like any other. Archived ones are behind the table's **Archived** view.
+
+In the CezarBot app the phone navigation holds at every size, an iPad included: the bottom bar replaces the sidebar, **More** opens what the sidebar held, and inside a manager **Tasks** opens the tasks it started, with their count. A task thread keeps the bottom bar too: a task opened from a manager keeps **Manager** highlighted, a tap goes back to that chat where you left it, and another tap opens the managers list. A desktop browser keeps the sidebar.
 
 ## Connect repositories
 
@@ -126,7 +138,7 @@ Cezar reports each item once. The same task failing again is a new item, and so 
 > **Good to know**:
 >
 > - Checks run while Cezar runs. Checks missed while it was closed collapse into one.
-> - After a failed check, the interval doubles, up to 16 times the Refresh setting. The chat shows one error line for the whole run of failures.
+> - After a failed check, the interval doubles, up to 16 times the Refresh setting. A failed check stays out of the chat: the cause goes to the cockpit log and the manager's `state.json`. After three failed checks in a row, the chat shows one line saying what to do, for example *Background checks keep failing. Sign in to Claude Code again…*, and keeps that one line for the whole run of failures.
 > - Connected projects with no GitHub access still get task checks.
 
 ## Jobs
@@ -164,6 +176,8 @@ From the command line, `cez automation add … --report-to-manager --manager <id
 | Read tasks, pull requests, workflows, and automations | Does it | Does it |
 | Start a task, with a workflow or Dispatch | Does it | Refused |
 | Message a running task, or continue a finished one | Does it | Refused |
+| Cancel a task it started, with everything that task dispatched | Does it | Refused |
+| Retry a failed or cancelled task | Does it | Refused |
 | Create or edit an automation, which always leaves it paused | Does it | Refused |
 | Add a job | Proposes it | Refused |
 | Remove a job | Does it | Refused |
@@ -208,6 +222,18 @@ A write produces an approval card, like a merge. The card shows the connector, t
 > - Connectors disconnect and reconnect on their own. When one is down, the manager tells you it is temporarily unavailable, and a write card for it fails with the same message.
 > - Cezar does not pass connector grants to tasks the manager starts.
 
+## Model, effort and cancelling
+
+A manager can pick the model and reasoning effort of a task it starts, for example `cez-manager task create --model opus --effort max`, and of a finished task it continues with `task say`. Cezar checks the choice against the task's agent and the models it discovered on this machine. An unknown model, another agent's model, or an effort the model lacks is refused with the valid choices, instead of quietly running on the default. `cez-manager task <run>` and `tasks --json` show each task's agent, model and effort.
+
+`cez-manager task cancel <run> --reason "…"` stops a task and every task it dispatched. They become **cancelled**, the task thread shows who cancelled it and why, and the worktree and branch stay for you to inspect. A manager may cancel only the tasks it started. To let it cancel other tasks in its write repositories, yours included, turn on **Cancel any task** in its settings menu. A read-only repository never allows it.
+
+`cez-manager task retry <run>` starts a failed or cancelled task again as a new task, with the same objective, workflow, agent, model and effort.
+
+Tasks you start yourself also appear in the manager's task list and attention, marked as started by the user, and each task lists the pull request it opened. So a manager can see work that already exists before it starts more. `cez-manager workflows` marks what each workflow can do (push, open a pull request, post to GitHub, or read-only), and the manager is told to use a read-only workflow when you ask only for a review.
+
+> **Good to know**: Every `cez-manager` command takes `--help`, and `task create --help` lists the project's workflows. A mistyped subcommand such as `task foo` fails with the valid ones instead of being read as a task id.
+
 ## Send screenshots and files
 
 Paste a screenshot, drop a file on the chat, or select **+** in the composer, including on the setup screen. The manager sees images directly and gets every file as a path it can read, then and in later messages. Deleting a manager deletes its attachments.
@@ -240,6 +266,17 @@ Selecting a browser notification brings the cockpit forward and opens that manag
 
 To silence a manager, open the gear and turn off **Notify me when important**.
 
+## The notch on a Mac
+
+In the desktop app on macOS, managers that are working or need you appear around the camera at the top of the screen. On a Mac without a notch they float at the top centre of the screen.
+
+- The main pill shows one manager and what it is doing. A manager that needs you comes first.
+- A second pill appears when more than one manager is active, with up to four small faces and a count of the rest.
+- Hover over the main pill or click it to open the list, then click a manager to open its chat.
+- Click a small face to open that manager's chat, or the count to open the list.
+
+Approvals stay in the chat. Nothing shows while no manager is active. Turn it off in **Settings → Notifications → Manager notch**.
+
 ## Open a task from a card
 
 Every task the manager names or starts appears as a card in the chat. A card shows the task's title, live status, and added and removed lines. Dispatched tasks appear as their root task, and you can ask the manager about the subtasks.
@@ -252,11 +289,29 @@ Cezar gives a manager `Read`, `Grep`, `Glob`, and a `Bash` allowlist of `cez-man
 
 | Agent | What limits the manager |
 | --- | --- |
-| Claude | The agent CLI denies every tool and command outside the list, and any command over about 10,000 characters. Writing is allowed only under the manager's own `files/` folder, never during a watch check. |
+| Claude | The agent CLI denies every tool and command outside the list, and any command over about 10,000 characters. A hook checks every `Bash` call against Cezar's read-only policy (below). Writing is allowed only under the manager's own `files/` folder, never during a watch check. |
 | Pi | Pi has no per-command allowlist, so Cezar removes `Bash`. The manager can read files but cannot run `cez-manager`, so it has no tasks, proposals, or status commands. |
 | Every other agent | In a chat or a job, the system prompt is the only limit. These agents ignore the tool list and can run any command the agent allows. A watch check, which reads pull requests nobody vetted, runs in the agent's read-only mode instead, with no `gh` login. It works from the snapshot Cezar puts in its prompt. Kimi, omp, and Antigravity have no read-only mode, so their watch checks keep the full shell. |
 
 On every agent, Cezar's own routes still refuse what they should: out-of-scope projects, actions during a watch check, and a `cez-manager` merge without your approval. Those rules guard `cez-manager` only. An agent that ignores its prompt can still call `gh pr merge` directly, because nothing on that agent blocks the command.
+
+### What a Claude manager can run
+
+A Claude manager's `Bash` call runs only when it is one of these commands:
+
+- `cez-manager …`, whose server enforces every approval.
+- `gh pr view|list|diff|checks|status`, `gh issue view|list`, `gh run view|list`, `gh release view|list`, `gh repo view` and `gh search code|commits|issues|prs|repos`, without `--web`, with `--repo` only as `OWNER/REPO`, with no URL or host path to a server other than github.com, and with no `--jq` filter that reads the environment or files.
+- `gh api <path>` as a GET: `-X GET`, `--paginate`, `--jq`, `--template`, `--cache` and `Accept` or `X-GitHub-Api-Version` headers only. `-f`, `-F`, `--field`, `--input`, any other method, `graphql`, `--hostname` and full URLs are refused.
+- Any of those piped into `jq`, `grep`, `head`, `tail`, `wc`, `sort`, `uniq` or `cut`, which read the pipe only: no file arguments, and no jq filter that reads the environment or files.
+- A `gh <group> <verb>` pattern you allowed in the manager's **Shell access** settings (below).
+
+Always refused, even if you allow a pattern: `gh pr merge|review|comment|edit|close|ready`, `gh issue comment|edit|close`, `gh workflow run`, `gh run rerun`, `git push` and every `gh api` write. Also refused: `;`, `&&`, `||`, `&`, `$(…)`, backticks, `$VAR`, redirects, subshells, loops, globs, unquoted newlines, and a pipe into any other program, such as `sh` or `xargs`. Newlines inside quotes are fine, so a long multi-line objective passes as one argument, and so does a `cez-manager … --stdin <<'EOF'` heredoc with a quoted delimiter, which expands nothing. A `cez-manager` command the policy still cannot read falls back to Claude's own `cez-manager` allow rule. Where the hook cannot run (on Windows), only the fixed `cez-manager` and `gh` prefixes are allowed, with no `gh api` and no pipes.
+
+The manager's system prompt lists exactly these rules: Cezar builds that part of the prompt from the same tables the hook checks.
+
+### Shell access
+
+Open the manager's settings menu and choose **Shell access** to see the commands it was refused lately, with the reason for each. When a refused command is a read-only `gh <group> <verb>` (`view`, `list`, `status`, `diff` or `checks`), the row offers **Allow … (read-only)**: one click lets the manager run that pattern from its next turn, with the same `--web`, `--repo`, host and `--jq` checks as the built-in reads. Only gh's own command groups qualify: a write, a `gh auth`, `config`, `secret` or `variable` command, a gh extension or alias, and anything that is not `gh` cannot be allowed. Remove a pattern or clear the log from the same dialog.
 
 > **Good to know**:
 >

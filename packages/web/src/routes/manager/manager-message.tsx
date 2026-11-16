@@ -3,8 +3,6 @@ import { memo, useContext, createContext, useEffect, useRef, useState, useMemo, 
 import { Link } from 'react-router'
 
 import { checkManager, managerAttachmentUrl, sendManagerMessage, stopManager } from '@/api/managers'
-import { useProjects, useRunsIndex } from '@/api/queries'
-import { ReferenceChip } from '@/components/reference-chip'
 import { StatusDot } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toaster'
@@ -21,11 +19,9 @@ import {
   parseReferenceLink,
   PR_LINK_PREFIX,
   TASK_LINK_PREFIX,
-  UNKNOWN_PROJECT,
   type ManagerOrigin,
   type ManagerReferenceProject,
 } from '@/lib/managers'
-import { runTitle } from '@/lib/task-groups'
 import { cn } from '@/lib/utils'
 import { trackManagerMessageSent, trackManagerQuestionAnswered } from '@/lib/manager-telemetry'
 import { Markdown, TranscriptLink } from '@/routes/task-thread/markdown'
@@ -37,47 +33,18 @@ import {
   type ManagerAttachment,
   type ManagerCommand,
   type ManagerMessage,
-  type RunRecord,
 } from '@open-mercato/cezar-api-client'
 
 import { ActionCard, type DecideAction } from './manager-approval'
 import { ManagerCard } from './manager-card'
+import { ForgeReference } from './manager-reference'
 import { SessionCard, TaskChipLabel, taskPath } from './manager-session-card'
 
 const NO_PROJECTS: readonly ManagerReferenceProject[] = []
 
 const OriginContext = createContext<ManagerOrigin>({ id: '', name: '' })
 
-/** Pull request titles the chat already knows, from its merge proposals, keyed `project/number`. */
-export const PrTitlesContext = createContext<ReadonlyMap<string, string>>(new Map())
-
-/** Stable while no proposal changes, so a streamed delta does not re-render every chip. */
-export function usePrTitles(messages: readonly ManagerMessage[]): ReadonlyMap<string, string> {
-  const entries = JSON.stringify(messages.flatMap((message) =>
-    message.kind === 'action' && message.action.type === 'merge-pr' && message.action.title
-      ? [[`${message.action.projectId}/${message.action.number}`, message.action.title]]
-      : []))
-  return useMemo(() => new Map(JSON.parse(entries) as Array<[string, string]>), [entries])
-}
-
-/** The same bubble the task tables show. Its status comes from the reply's own provider. */
-function ForgeReference({ kind, projectId, number }: { kind: 'PR' | 'Issue'; projectId: string; number: number }) {
-  const project = useProjects().data?.projects.find((entry) => entry.id === projectId)
-  const proposed = useContext(PrTitlesContext).get(`${projectId}/${number}`)
-  // Named by the reference, not the manager: its title, the task that opened it, else its project.
-  const task = useRunsIndex().data?.runs.find((run) =>
-    kind === 'PR' && run.projectId === projectId && (run.prNumber === number || run.markerRefs?.pr === number))
-  const about = (kind === 'PR' ? proposed : undefined) ?? (task ? runTitle(task as unknown as RunRecord) : project?.name)
-  return (
-    <ReferenceChip
-      compact
-      reference={{ kind, number, ...(project?.repoUrl ? { url: `${project.repoUrl}/${kind === 'PR' ? 'pull' : 'issues'}/${number}` } : {}) }}
-      taskTitle={`#${number}${about ? `, ${about}` : ''}`}
-      {...(projectId === UNKNOWN_PROJECT ? {} : { projectId })}
-      className="align-middle no-underline"
-    />
-  )
-}
+export { PrTitlesContext, usePrTitles } from './manager-reference'
 
 /** A reference inside a sentence: the markdown stays whole and only the link is swapped. */
 function ManagerLink({ href, children, ...props }: ComponentProps<'a'>) {
@@ -311,11 +278,13 @@ function AssistantMessage({
   origin,
   projects,
   answerOnCard,
+  onRetry,
 }: {
   message: Extract<ManagerMessage, { kind: 'assistant' }>
   origin: ManagerOrigin
   projects: readonly ManagerReferenceProject[]
   answerOnCard: boolean
+  onRetry?: (() => void) | undefined
 }) {
   const segments = useMemo(
     () => parseManagerText(message.text, message.commands, projects),
@@ -363,7 +332,17 @@ function AssistantMessage({
         // No `role="alert"`: a chat opened on old failures must not shout them all; the announcer says new ones.
         <p data-slot="manager-error" className="mt-1 flex items-start gap-1.5 text-sm text-danger">
           <CircleAlertIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-          {message.error}
+          <span>
+            {message.error}
+            {onRetry ? (
+              <>
+                {' '}
+                <button type="button" data-action="manager-retry" className="font-medium text-foreground underline underline-offset-2 outline-none hover:no-underline focus-visible:ring-[3px] focus-visible:ring-ring/50" onClick={onRetry}>
+                  Try again
+                </button>
+              </>
+            ) : null}
+          </span>
         </p>
       ) : null}
     </article>
@@ -487,9 +466,12 @@ export const ManagerMessageRow = memo(function ManagerMessageRow({
   onDecide,
   projects = NO_PROJECTS,
   answerOnCard = false,
+  onRetry,
 }: {
   message: ManagerMessage
   origin: ManagerOrigin
+  /** Sends the question again; only the newest failed chat reply has one. */
+  onRetry?: (() => void) | undefined
   /** An answered card whose answer, the next message, is drawn here and not as its own row. */
   answerOnCard?: boolean
   /** Connected projects: what a bare `#12` or a GitHub URL resolves against. */
@@ -507,7 +489,7 @@ export const ManagerMessageRow = memo(function ManagerMessageRow({
         </div>
       )
     case 'assistant':
-      return <AssistantMessage message={message} origin={origin} projects={projects} answerOnCard={answerOnCard} />
+      return <AssistantMessage message={message} origin={origin} projects={projects} answerOnCard={answerOnCard} onRetry={onRetry} />
     case 'action':
       return <ActionCard managerId={origin.id} message={message} onDecide={onDecide} />
     case 'notice':

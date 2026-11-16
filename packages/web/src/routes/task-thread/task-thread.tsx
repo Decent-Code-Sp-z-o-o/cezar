@@ -202,7 +202,7 @@ export function ThreadView({
   /** A task-workspace column: the workspace draws the one run header above every column. */
   embedded?: boolean
 }) {
-  const footer = threadFooter(run.status, run.error, isAwaitingAnswer(run), isIdleClosed(run), thread)
+  const footer = threadFooter(run.status, run.error, isAwaitingAnswer(run), isIdleClosed(run), thread, { reason: run.cancelReason, by: run.cancelledBy })
   const markedUnread = useCallback(() => onMarkedUnread?.(run.id), [onMarkedUnread, run.id])
   // The dock's data: the latest plan snapshot across turns (full replacement — an emptied
   // plan hides the dock and the header mirror alike).
@@ -604,9 +604,13 @@ function HistoryBoundary({
   if (fallback) {
     return (
       <p data-slot="history-fallback" className="text-center text-label text-muted-foreground" role="status">
-        {fallbackTruncated
-          ? 'Progressive history is unavailable; showing only the most recent part of the session.'
-          : 'Progressive history is unavailable; showing the complete session.'}
+        {error ?
+          'Progressive history is unavailable; earlier items could not be loaded.'
+        : loading ?
+          'Progressive history is unavailable; loading earlier items…'
+        : fallbackTruncated ?
+          'Progressive history is unavailable; showing only the most recent part of the session.'
+        : 'Progressive history is unavailable; showing the complete session.'}
       </p>
     )
   }
