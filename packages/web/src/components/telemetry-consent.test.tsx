@@ -34,7 +34,7 @@ const HEALTH: HealthResponse = {
   defaultRunner: 'claude',
   forge: null,
   capabilities: { localHandoff: true,
-  terminal: false, webTerminal: false, designMode: false, tokenMetrics: true, tokenUsageMetrics: true, costMetrics: true, followups: true, singleProject: false, automations: false, webhooks: false, dispatch: false },
+  terminal: false, webTerminal: false, designMode: false, tokenMetrics: true, tokenUsageMetrics: true, costMetrics: true, followups: true, phonePairing: false, singleProject: false, automations: false, webhooks: false, dispatch: false },
 }
 
 const fetchMock = vi.fn<typeof fetch>()

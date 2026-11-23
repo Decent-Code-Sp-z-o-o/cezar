@@ -4,16 +4,23 @@ import * as React from 'react'
 
 import { archiveFinished, continueRun } from '@/api/client'
 import { queryKeys, useHealth, useReferenceProjectId, useRepo, useRuns } from '@/api/queries'
-import type { RunRecord } from '@open-mercato/cezar-api-client'
+import type { AttentionItem, RunRecord } from '@open-mercato/cezar-api-client'
+import { answerQuestion } from '@/api/questions'
+import { attentionKeys, useAttention } from '@/api/attention'
+import { decideManagerAction, managerKeys, markManagerRead, useManagers } from '@/api/managers'
+import { setProjectRunRead } from '@/api/client'
+import { Segmented } from '@/components/segmented'
 import { CenteredState } from '@/components/centered-state'
 import { DiffStatLabel } from '@/components/diff-stat'
 import { FirstRun, SetupPill, WelcomeBack } from '@/components/first-run'
 import { TaskReferenceChip } from '@/components/reference-conflict-action'
 import { ReferenceStatusProvider } from '@/components/reference-status'
+import { SignInRow } from '@/components/reconnect/reconnect-row'
 import { ScheduledTasks } from '@/components/scheduled-tasks'
 import { StatusDot } from '@/components/status-dot'
 import { StatusDescription, StatusMark } from '@/components/status-mark'
 import { Button } from '@/components/ui/button'
+import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { toast } from '@/components/ui/toaster'
 import { UnreadMarker } from '@/components/unread-marker'
 import { deriveAttention } from '@/lib/attention'
@@ -35,11 +42,21 @@ import {
   NEEDS_YOU_ACTION_LABEL,
   finishedTodayRows,
   needsYouRows,
+  signInGroups,
   runningRows,
   todayLabel,
   type NeedsYouRow,
   type RunningRow,
 } from './now-model'
+import { AttentionRow, type AttentionActions } from './now-attention'
+import {
+  READABLE,
+  attentionGroups,
+  projectManagerItems,
+  readNowScope,
+  saveNowScope,
+  type NowScope,
+} from './now-attention-model'
 
 const NO_RUNS: RunRecord[] = []
 const AGE_TICK_MS = 30_000
@@ -63,7 +80,27 @@ export function NowView({
   hasScheduledTasks = false,
   setupPill,
   welcomeBack,
+  managersAvailable = false,
+  attention,
+  scope = 'project',
+  onScope,
+  managerConnected,
+  projectLabel,
+  attentionActions,
+  onMarkAllRead,
 }: {
+  /** The attention list (spec 2026-11-20-phone-notifications-inbox); absent keeps Now's own rows only. */
+  attention?: { items: AttentionItem[]; total: number } | undefined
+  scope?: NowScope
+  onScope?: (scope: NowScope) => void
+  /** This project's view takes the items of the managers connected to it. */
+  managerConnected?: (managerId: string) => boolean
+  projectLabel?: (projectId: string) => string
+  attentionActions?: AttentionActions
+  /** Marks every message, review and failure shown read; decisions stay. */
+  onMarkAllRead?: (items: AttentionItem[]) => void
+  /** Manager owns task creation on mobile when available, as on the Tasks page (#2272). */
+  managersAvailable?: boolean
   /** Undefined while `/api/runs` has not answered: the header renders, the body waits. */
   runs: RunRecord[] | undefined
   projectName?: string
@@ -88,12 +125,25 @@ export function NowView({
   const at = now ?? clock
   const all = runs ?? NO_RUNS
   const needsYou = React.useMemo(() => needsYouRows(all), [all])
+  const signIn = React.useMemo(() => signInGroups(all), [all])
   const running = React.useMemo(() => runningRows(all), [all])
   const finished = React.useMemo(() => finishedTodayRows(all, at), [all, at])
   const positions = React.useMemo(() => queuePositions(all), [all])
   const hasTasks = React.useMemo(() => all.some((run) => !run.archived), [all])
   const navigate = useNavigate()
   const [query, setQuery] = React.useState('')
+  const managerRows = React.useMemo(
+    () => (attention ? projectManagerItems(attention.items, managerConnected ?? (() => false)) : []),
+    [attention, managerConnected],
+  )
+  const groups = React.useMemo(
+    () => (attention && scope === 'all' ? attentionGroups(attention.items, projectLabel ?? ((id) => id)) : []),
+    [attention, scope, projectLabel],
+  )
+  const showAll = attention !== undefined && scope === 'all'
+  // All counts what the Now badge and the phone's icon count: a failed task shows, uncounted.
+  const needsCount = showAll ? attention.total : needsYou.length + managerRows.length
+  const readable = showAll ? attention.items.filter((item) => READABLE.has(item.kind)) : []
 
   return (
     <LiveNowProvider intervalMs={AGE_TICK_MS} now={now}>
@@ -155,10 +205,62 @@ export function NowView({
                   {setupPill}
                 </div>
               ) : null}
-              <Section slot="needs-you" title="Needs you" count={needsYou.length} empty="Nothing needs you right now.">
-                {needsYou.map((row) => (
-                  <NeedsYouRowView key={row.run.id} row={row} onRetry={onRetry} />
-                ))}
+              {signIn.length > 0 ? (
+                <Section slot="sign-in" title="Sign-in needed" count={signIn.length} empty="">
+                  <ul data-slot="sign-in-list" className="overflow-hidden rounded-xl border border-border bg-card">
+                    {signIn.map((group, index) => (
+                      <SignInRow
+                        key={`${group.provider}:${group.profileId}`}
+                        provider={group.provider}
+                        profileId={group.profileId}
+                        first={index === 0}
+                        blocks={group.runs.map((run) => `“${runTitle(run)}”`)}
+                      />
+                    ))}
+                  </ul>
+                </Section>
+              ) : null}
+              <Section
+                slot="needs-you"
+                title="Needs you"
+                count={needsCount}
+                shown={showAll ? attention.items.length : needsCount}
+                empty={showAll ? 'Nothing needs you on this computer.' : 'Nothing needs you right now.'}
+                actions={attention && onScope ? (
+                  <div className="flex items-center gap-2">
+                    {readable.length > 0 && onMarkAllRead ? (
+                      <Button type="button" variant="ghost" size="sm" data-slot="now-mark-all-read" onClick={() => onMarkAllRead(readable)}>
+                        Mark all read
+                      </Button>
+                    ) : null}
+                    <Segmented
+                      slot="now-scope"
+                      label="Show what needs you in"
+                      value={scope}
+                      onChange={onScope}
+                      options={[
+                        { value: 'project', label: 'This project' },
+                        { value: 'all', label: `All ${attention.total}` },
+                      ]}
+                    />
+                  </div>
+                ) : undefined}
+              >
+                {showAll && attentionActions ? (
+                  groups.map((group) => (
+                    <div key={group.key} data-slot="now-attention-group" className="flex flex-col gap-1.5">
+                      <h3 className="px-1 pt-1 text-label font-medium text-muted-foreground">{group.label}</h3>
+                      {group.items.map((item) => <AttentionRow key={item.key} item={item} actions={attentionActions} />)}
+                    </div>
+                  ))
+                ) : (
+                  <>
+                    {attentionActions ? managerRows.map((item) => <AttentionRow key={item.key} item={item} actions={attentionActions} />) : null}
+                    {needsYou.map((row) => (
+                      <NeedsYouRowView key={row.run.id} row={row} onRetry={onRetry} />
+                    ))}
+                  </>
+                )}
               </Section>
               <Section slot="running" title="Running" count={running.length} empty="Nothing is running.">
                 {running.map((row) => (
@@ -172,10 +274,12 @@ export function NowView({
                 empty="Nothing finished today."
                 actions={
                   finished.length > 0 ? (
-                    <Button type="button" variant="ghost" size="sm" data-slot="archive-finished" onClick={onArchiveFinished}>
-                      <ArchiveIcon className="size-3.5" aria-hidden="true" />
-                      Archive all finished
-                    </Button>
+                    <IconTooltip label="Archive every finished task and free its worktree (branches kept; Continue restores one)">
+                      <Button type="button" variant="ghost" size="sm" data-slot="archive-finished" onClick={onArchiveFinished}>
+                        <ArchiveIcon className="size-3.5" aria-hidden="true" />
+                        Archive all finished
+                      </Button>
+                    </IconTooltip>
                   ) : null
                 }
               >
@@ -197,14 +301,14 @@ export function NowView({
         </div>
 
         {/* The mobile New-task FAB — the desktop CTA lives in the sidebar. */}
-        <Link
+        {managersAvailable ? null : <Link
           to="/new"
           data-slot="new-task-fab"
           aria-label="New task"
           className="fixed right-4 bottom-[calc(16px+var(--phone-bar,0px)+env(safe-area-inset-bottom))] z-20 inline-flex size-14 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-modal md:hidden"
         >
           <PlusIcon className="size-[22px]" aria-hidden="true" />
-        </Link>
+        </Link>}
       </div>
     </LiveNowProvider>
   )
@@ -214,6 +318,7 @@ function Section({
   slot,
   title,
   count,
+  shown = count,
   empty,
   actions,
   children,
@@ -221,14 +326,16 @@ function Section({
   slot: string
   title: string
   count: number
+  /** Rows on screen, when the count leaves some out (an uncounted failed task). */
+  shown?: number
   empty: string
   actions?: React.ReactNode
   children: React.ReactNode
 }) {
   return (
     <section data-slot={`now-${slot}`} data-count={count} aria-labelledby={`now-${slot}-heading`} className="flex flex-col">
-      <div className="mb-2 flex items-center gap-2">
-        <h2 id={`now-${slot}-heading`} className="eyebrow flex items-center gap-2 text-soft-foreground">
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <h2 id={`now-${slot}-heading`} className="eyebrow flex items-center gap-2 whitespace-nowrap text-soft-foreground">
           {title}
           <span className="rounded-full bg-muted px-1.5 font-mono text-micro font-medium tracking-normal text-foreground tabular-nums normal-case">
             {count}
@@ -237,7 +344,7 @@ function Section({
         <div className="flex-1" />
         {actions}
       </div>
-      {count === 0 ? (
+      {shown === 0 ? (
         <p data-slot="now-empty" className="px-1 py-2 text-label text-soft-foreground">
           {empty}
         </p>
@@ -436,7 +543,7 @@ function FinishedRowView({ run }: { run: RunRecord }) {
       data-kind="finished"
       className="grid grid-cols-[14px_minmax(0,1fr)_auto] items-center gap-x-3 px-3.5 py-1.5 md:grid-cols-[16px_minmax(0,1fr)_auto_auto] md:gap-x-3.5"
     >
-      {/* Done, cancelled and closed · idle all land here: the shape tells them apart (WCAG 1.4.1). */}
+      {/* Done, cancelled and idle all land here: the shape tells them apart (WCAG 1.4.1). */}
       <StatusMark attention={attention} />
       {/* Unread is weight, plus the word for a screen reader (#unread-done-items) — the table's rule. */}
       <Link
@@ -511,9 +618,56 @@ export function NowRoute() {
           ),
     [runs.data, projectId],
   )
+  // Variant D (spec 2026-11-20-phone-notifications-inbox): Needs you reads the attention list.
+  const attention = useAttention()
+  const managersOn = health.data?.capabilities?.managers === true
+  const managers = useManagers(managersOn)
+  const [scope, setScope] = React.useState<NowScope>(readNowScope)
+  const here = activeProjectId ?? health.data?.bootProject
+  const managerConnected = React.useCallback(
+    (managerId: string) => here !== undefined && (managers.data?.managers.find((manager) => manager.id === managerId)?.connectedProjectIds.includes(here) ?? false),
+    [managers.data, here],
+  )
+  const projectLabel = React.useCallback(
+    (id: string) => health.data?.projects?.find((project) => project.id === id)?.name ?? id,
+    [health.data],
+  )
+  const settle = React.useCallback(() => Promise.all([
+    queryClient.invalidateQueries({ queryKey: attentionKeys.all }),
+    queryClient.invalidateQueries({ queryKey: managerKeys.list }),
+  ]), [queryClient])
+  const attentionActions = React.useMemo<AttentionActions>(() => ({
+    answer: async (item, text) => {
+      if (!item.questionKey) return
+      await answerQuestion(item.questionKey, text)
+      await settle()
+    },
+    decide: async (item, decision) => {
+      if (!item.managerId || !item.actionId) return
+      await decideManagerAction(item.managerId, item.actionId, decision)
+      await settle()
+    },
+    markRead: async (item) => {
+      if (item.kind === 'message' && item.managerId) await markManagerRead(item.managerId)
+      else if (item.projectId && item.runId) await setProjectRunRead(item.projectId, item.runId, true)
+      await settle()
+    },
+  }), [settle])
+  const onMarkAllRead = React.useCallback((items: AttentionItem[]) => {
+    void Promise.allSettled(items.map((item) => attentionActions.markRead(item))).then((results) => {
+      if (results.some((result) => result.status === 'rejected')) toast('Some items could not be marked read', { tone: 'danger' })
+    })
+  }, [attentionActions])
   return (
     <ReferenceStatusProvider projectId={projectId} requests={referenceRequests}>
       <NowView
+        attention={attention.data ? { items: attention.data.items, total: attention.data.counts.total } : undefined}
+        scope={scope}
+        onScope={(next) => { setScope(next); saveNowScope(next) }}
+        managerConnected={managerConnected}
+        projectLabel={projectLabel}
+        attentionActions={attentionActions}
+        onMarkAllRead={onMarkAllRead}
         runs={runs.data}
         projectName={projectName}
         onArchiveFinished={() => archive.mutate()}
@@ -523,6 +677,7 @@ export function NowRoute() {
         hasScheduledTasks={hasScheduledTasks}
         setupPill={<SetupPill />}
         welcomeBack={<WelcomeBack runs={runs.data ?? NO_RUNS} />}
+        managersAvailable={health.data?.capabilities?.managers === true}
 
       />
     </ReferenceStatusProvider>

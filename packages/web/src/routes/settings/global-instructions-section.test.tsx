@@ -9,6 +9,7 @@ import { GlobalInstructionsCard } from './global-instructions-section'
 
 const CONFIG: WorkspaceConfigResponse = {
   branding: { name: 'cezar', logoUrl: null },
+  computerName: 'Test Mac',
   browseRoot: '~/',
   projectsDir: '~/cezar/projects',
   skillsAutoUpdate: null,
@@ -25,7 +26,7 @@ const CONFIG: WorkspaceConfigResponse = {
     // The fork's auto provider selection (spec 2026-10-12-auto-provider-selection, Q6 defaults).
     autoProvider: { enabled: true, maxFailovers: 3, maxWaitMinutes: 10 },
     memoryLimitMb: null,
-    worktreeRetentionDefault: 10,
+    worktreeRetentionDefault: 10, worktreeIdleDaysDefault: 7, archivedTaskDeleteDaysDefault: 90, diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 },
   },
   agentDefaults: {},
 }

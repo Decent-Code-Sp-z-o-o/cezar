@@ -3,6 +3,7 @@ import { DEFAULT_AGENT_ACCOUNT_ID, type ApiRun } from '@open-mercato/cezar-api-c
 import { chipClass } from '@/components/chip'
 import { modelsForRunner } from '@/routes/new-task-form'
 import { cn } from '@/lib/utils'
+import { requestedToActual, runActualModel, sameModelId } from '@/lib/actual-model'
 
 /** Bare model id from a canonical `provider/model` identity (or the raw string if it is not one). */
 export function modelNameFromIdentity(identity: string | undefined): string | undefined {
@@ -38,7 +39,7 @@ export function autoModelBadgeLabel(askedModel: string | undefined, serving: str
  * Which agent, account and model a run is ON — the one resolution the header's agent badge and
  * the composer's read-only engine chip both read, so the two can never name different engines.
  */
-export function useRunEngine(run: ApiRun) {
+export function useRunEngine(run: ApiRun, reportedModel?: string) {
   // The record keeps only what the caller ASKED for: `POST /api/runs` persists the raw optional
   // `runner` (`src/runs/store.ts`), while the run actually executes as
   // `input.runner ?? config.defaultRunner` (`src/workflows/run.ts`). Mirror that resolution —
@@ -83,15 +84,26 @@ export function useRunEngine(run: ApiRun) {
   // badge line does not already say. Absent on pre-#405 records.
   const identity =
     identityRaw && identityRaw !== model && identityRaw !== modelBadge ? identityRaw : undefined
+  // What the agent reported running — "auto" and aliases resolve here; `reportedModel` is the
+  // thread's `session.started` for runs recorded before the field existed (#2317).
+  const actualModel = runActualModel(run, reportedModel)
+  const modelLabel = requestedToActual(model || 'auto', actualModel)
   // `auto → claude/haiku`, and after a failover `auto → codex/… (hop 1)` — with the exhausted
   // providers named, since a hop is exactly the kind of decision a reader wants the why of. The
   // cost tier stays in the thread's lifecycle line; the badge does not re-derive pricing.
   // Non-auto runs use the model badge label so a live "auto" chip that already names the serving
-  // model does not read as a bare "auto" in the tooltip.
+  // model does not read as a bare "auto" in the tooltip — and the #2317 arrow joins only when the
+  // report adds something the badge does not already show (`auto - X → X` would say X twice).
   const summary = requestedAuto
     ? `auto → ${runner}/${model}${hops > 0 ? ` (hop ${hops})` : ''}${excluded.length > 0 ? ` — ${excluded.join(', ')} excluded` : ''}`
-    : [runner, account, modelBadge].filter(Boolean).join(' · ')
-  return { runner, account, model, modelBadge, identity, summary, requestedAuto, hops, excluded }
+    : [
+        runner,
+        account,
+        actualModel && !sameModelId(model, actualModel) && !modelBadge.endsWith(actualModel)
+          ? `${modelBadge} → ${actualModel}`
+          : modelBadge,
+      ].filter(Boolean).join(' · ')
+  return { runner, account, model, actualModel, modelLabel, modelBadge, identity, summary, requestedAuto, hops, excluded }
 }
 
 /**
@@ -116,10 +128,11 @@ export function RunEnginePills({ run }: { run: ApiRun }) {
     ? (models.find((preset) => preset.id === run.model)?.label ?? run.model)
     : autoModelBadgeLabel(undefined, servingLabel)
   const hint = 'The session’s engine — pick another when you continue it'
+  const servedAs = engine.actualModel ?? engine.identity
   return (
     <span
       data-slot="run-engine"
-      title={engine.identity ? `${hint} (served as ${engine.identity})` : hint}
+      title={servedAs ? `${hint} (served as ${servedAs})` : hint}
       className={cn(chipClass, 'cursor-default hover:bg-card hover:text-muted-foreground')}
     >
       <span data-slot="run-engine-runner" aria-label="Agent">

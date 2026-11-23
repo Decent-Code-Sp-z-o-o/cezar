@@ -7,6 +7,9 @@
 import { existsSync } from 'node:fs';
 import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { tokenizePlainShell as tokenizeManagerBash } from '../core/plain-shell.ts';
+
+export { tokenizeManagerBash };
 
 export type BashVerdict = { ok: true } | { ok: false; reason: string };
 
@@ -58,62 +61,6 @@ const COUNT = /^\d{1,7}$/;
 
 const refuse = (reason: string): BashVerdict => ({ ok: false, reason });
 const OK: BashVerdict = { ok: true };
-
-/**
- * Words and `|` separators, or a reason. Only plain words, single quotes and double quotes without
- * expansion: every other shell metacharacter — `;`, `&`, `$`, backticks, redirects, subshells,
- * globs, unquoted newlines — refuses the whole command rather than being interpreted.
- */
-export function tokenizeManagerBash(command: string): string[][] | string {
-  const segments: string[][] = [[]];
-  let word: string | undefined;
-  const end = () => {
-    if (word !== undefined) segments[segments.length - 1]!.push(word);
-    word = undefined;
-  };
-  for (let i = 0; i < command.length; i++) {
-    const ch = command[i]!;
-    if (ch === ' ' || ch === '\t') {
-      end();
-    } else if (ch === "'") {
-      const close = command.indexOf("'", i + 1);
-      if (close < 0) return 'an unterminated quote';
-      // Quoted newlines are literal: a multi-line objective is one word.
-      word = (word ?? '') + command.slice(i + 1, close);
-      i = close;
-    } else if (ch === '"') {
-      let body = '';
-      let j = i + 1;
-      for (; j < command.length && command[j] !== '"'; j++) {
-        const c = command[j]!;
-        if (c === '$' || c === '`') return `\`${c}\` (expansion)`;
-        if (c === '\\') {
-          const next = command[j + 1];
-          if (next !== '"' && next !== '\\') return 'a backslash escape';
-          body += next;
-          j++;
-        } else {
-          body += c;
-        }
-      }
-      if (j >= command.length) return 'an unterminated quote';
-      word = (word ?? '') + body;
-      i = j;
-    } else if (ch === '|') {
-      if (command[i + 1] === '|') return '`||`';
-      end();
-      if (segments[segments.length - 1]!.length === 0) return 'an empty pipe stage';
-      segments.push([]);
-    } else if (/[A-Za-z0-9_.,:/=@%+\-]/.test(ch)) {
-      word = (word ?? '') + ch;
-    } else {
-      return ch === '\n' || ch === '\r' ? 'a newline' : `\`${ch}\``;
-    }
-  }
-  end();
-  if (segments[segments.length - 1]!.length === 0) return 'an empty pipe stage';
-  return segments;
-}
 
 /** Whether a manager may run this shell command, and why not. Pure: no shell, no I/O. `allowed`
  *  are the user's own read-only patterns (`managerBashPatternIssue` vets them). */
@@ -369,7 +316,7 @@ function countOnly(program: string, args: string[], valueFlags: string[]): BashV
 }
 
 /** The system prompt's account of this policy, built from the same tables so the two cannot drift. */
-export function managerBashPromptSection(allowed: readonly string[] = []): string {
+export function managerBashPromptSection(allowed: readonly string[] = [], options: { textInFiles?: boolean } = {}): string {
   const reads = Object.entries(GH_READ).map(([group, verbs]) => `gh ${group} ${[...verbs].join('|')}`).join(', ');
   const own = allowed.filter((pattern) => managerBashPatternIssue(pattern) === undefined);
   return `Bash runs only these, one command per call (no ;, &&, ||, $(…), backticks, redirects or loops):
@@ -379,8 +326,13 @@ export function managerBashPromptSection(allowed: readonly string[] = []): strin
   gh api <endpoint>                                   GET only: no -X/--method but GET, no -f/-F/--field/--raw-field/--input, no graphql${own.length > 0 ? `\n  ${own.join(', ')}    (the user allowed these)` : ''}
   any of them may pipe into ${MANAGER_BASH_FILTERS.join(', ')} (reading the pipe, never a file); --jq and --template work too
   never: ${MANAGER_BASH_DENIED.join(', ')}, gh api writes, --web, or any other program; a refused command is shown to the user
-  long or multi-line text: put it in single quotes, or end the command with --stdin <<'EOF', the text, and EOF on its own line`;
+  ${options.textInFiles ? MANAGER_TEXT_IN_FILES : "long or multi-line text: put it in single quotes, or end the command with --stdin <<'EOF', the text, and EOF on its own line"}`;
 }
+
+/** Claude Code's Bash sandbox lets `cez-manager` out only for a plain command (#2258): a heredoc,
+ *  `?`, `*`, `[`, `~` or a newline keeps it sandboxed, and the call fails. */
+export const MANAGER_TEXT_IN_FILES =
+  'any text you write for a task (an objective, a message): never inline it or use a heredoc; write it with Write to files/<name>.md, then pass --file files/<name>.md. Keep every other argument (titles, reasons) to plain words, without ? * [ ~ or line breaks: anything else can make the call fail';
 
 const shellQuote = (value: string): string => `'${value.replace(/'/g, `'\\''`)}'`;
 

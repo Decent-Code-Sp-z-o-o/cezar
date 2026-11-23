@@ -1,4 +1,4 @@
-import { BotIcon, CircleDotIcon, EllipsisIcon, ListChecksIcon, PlusIcon } from 'lucide-react'
+import { BotIcon, CircleDotIcon, EllipsisIcon, ListChecksIcon } from 'lucide-react'
 import * as React from 'react'
 import { Link, matchPath, useLocation, useNavigate } from 'react-router'
 
@@ -27,19 +27,15 @@ function useThreadOrigin(runId: string | undefined, state: unknown): ManagerOrig
 }
 
 /**
- * Now, Tasks, New task, Manager and More for a phone PWA (spec 2026-10-31-managers, Phones; the
- * redesign's one-sidebar items). The bar mounts only with managers on and the PWA opens on
- * Manager, so Manager is a tab; Git stays one tap away in More. `md:hidden`: a phone wide enough
- * in landscape has the real sidebar instead; CezarBot has none at any width. Mounted only there, which is what lets it read the
- * query cache from the QueryClient-free shell. Project items point into the last project's
- * index, so they never restore the page inside it. In a manager chat, Tasks is that manager's. A
- * thread opened from a manager keeps Manager current, and the tab leads back to that chat.
+ * Compact navigation (spec 2026-10-31-managers, Phones). Project links use the current or last
+ * project; a task opened from Manager keeps its originating chat as the Manager destination.
  */
 export function PhoneBottomBar({
   menuOpen,
   onMore,
   manager = false,
   attention = null,
+  nowCount = null,
   managerTo = '/manager',
   managerTasks = null,
   everyWidth = false,
@@ -49,11 +45,13 @@ export function PhoneBottomBar({
   /** On a manager page: the Manager tab is current. */
   manager?: boolean
   attention?: ManagerAttention | null
+  /** What needs you on this computer: the attention list's total (spec 2026-11-20-phone-notifications-inbox). */
+  nowCount?: number | null
   /** Where Manager leads from a project; inside Manager it goes back to the list, like a tab bar. */
   managerTo?: string
   /** In a manager chat: Tasks opens the tasks it started, not the project's. */
   managerTasks?: ManagerTasksTab | null
-  /** CezarBot: the navigation on a tablet too. */
+  /** The shell selected compact navigation, including inside a narrow desktop container. */
   everyWidth?: boolean
 }) {
   const keyboardOpen = useKeyboardOpen()
@@ -71,19 +69,33 @@ export function PhoneBottomBar({
   const active = origin ? null : activeNavPath(stripProjectPrefix(location.pathname))
   const managerCurrent = manager || origin !== undefined
   // Straight from that chat, Back is the way: the chat keeps its place and history stays linear.
-  const backToOrigin = origin !== undefined && managerOriginOf(location.state)?.id === origin.id && location.key !== 'default'
+  const backToOrigin = (location.state as Record<string, unknown> | null)?.managerHistoryBack !== false && origin !== undefined && managerOriginOf(location.state)?.id === origin.id && location.key !== 'default'
   const managerHref = origin
     ? `/manager/${encodeURIComponent(origin.id)}`
     : !manager ? managerTo : location.pathname === '/manager' ? `/manager${location.search}` : '/manager?all=1'
-  const item = (to: string, label: string, Icon: typeof CircleDotIcon, area: string) => (
-    <Link to={`${index}${to}`} aria-current={active === area ? 'page' : undefined} className={cn(ITEM, active === area && CURRENT)}>
+  const item = (to: string, label: string, Icon: typeof CircleDotIcon, area: string, count: number | null = null) => (
+    <Link
+      to={`${index}${to}`}
+      aria-current={active === area ? 'page' : undefined}
+      aria-label={count ? `${label}, ${count} ${count === 1 ? 'thing needs' : 'things need'} you` : undefined}
+      className={cn(ITEM, active === area && CURRENT)}
+    >
       <Icon className="size-5" aria-hidden="true" />
       {label}
+      {count ? (
+        <span
+          aria-hidden="true"
+          data-slot="bottom-bar-now-count"
+          className="absolute top-1.5 left-[calc(50%+6px)] flex h-4 min-w-4 items-center justify-center rounded-full bg-danger px-1 text-micro font-semibold text-danger-foreground tabular-nums"
+        >
+          {count > 99 ? '99+' : count}
+        </span>
+      ) : null}
     </Link>
   )
   return (
     <nav aria-label="App" data-slot="phone-bottom-bar" className={cn('flex border-t border-border bg-background', !everyWidth && 'md:hidden')}>
-      {item('', 'Now', CircleDotIcon, '/')}
+      {item('', 'Now', CircleDotIcon, '/', nowCount)}
       {managerTasks ? (
         <button
           type="button"
@@ -106,11 +118,6 @@ export function PhoneBottomBar({
           ) : null}
         </button>
       ) : item('tasks', 'Tasks', ListChecksIcon, '/tasks')}
-      <Link to={`${index}new`} aria-label="New task" data-slot="bottom-bar-new-task" className={cn(ITEM, 'text-foreground')}>
-        <span className="flex size-9 items-center justify-center rounded-full bg-primary text-primary-foreground">
-          <PlusIcon className="size-5" aria-hidden="true" />
-        </span>
-      </Link>
       <Link
         to={managerHref}
         aria-current={managerCurrent ? 'page' : undefined}

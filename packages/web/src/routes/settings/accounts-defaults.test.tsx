@@ -81,6 +81,7 @@ function serve({
   requests = []
   const state: WorkspaceConfigResponse = {
     branding: { name: 'cezar', logoUrl: null },
+    computerName: 'Test Mac',
     browseRoot: '~/',
     projectsDir: '~/cezar/projects',
     skillsAutoUpdate: null,
@@ -101,7 +102,7 @@ function serve({
       autoResumeOnUsageLimit: true,
       autoProvider: { enabled: true, maxFailovers: 3, maxWaitMinutes: 10 },
       memoryLimitMb: null,
-      worktreeRetentionDefault: 10,
+      worktreeRetentionDefault: 10, worktreeIdleDaysDefault: 7, archivedTaskDeleteDaysDefault: 90, diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 },
     },
     agentDefaults,
   }
@@ -230,7 +231,7 @@ describe('Agent accounts → Defaults for new projects', () => {
               autoResumeOnUsageLimit: true,
               autoProvider: { enabled: true, maxFailovers: 3, maxWaitMinutes: 10 },
               memoryLimitMb: null,
-              worktreeRetentionDefault: 10,
+              worktreeRetentionDefault: 10, worktreeIdleDaysDefault: 7, archivedTaskDeleteDaysDefault: 90, diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 },
             },
             // …and no `agentDefaults`.
           })
