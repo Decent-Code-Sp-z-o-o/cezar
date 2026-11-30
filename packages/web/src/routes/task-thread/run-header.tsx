@@ -950,20 +950,21 @@ function MetaRow({
       data-slot="run-meta"
       className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground md:mt-1.5 md:gap-y-1"
     >
-      {parts.map((part, index) => (
-        <Fragment key={index}>
-          {index > 0 ? (
-            <span className={cn('text-soft-foreground', dotClass(parts, index))} aria-hidden="true">
-              ·
-            </span>
-          ) : null}
+      {/* Status leads (upstream #765), then the agent badge (fork): the composer pills name the
+          engine, the header keeps the one-click disclosure — runner/account/model/identity, plus
+          an `auto` task's hops. It stands OUTSIDE `parts` (its fragment would strand an orphan
+          dot), so the facts flow — tag editor included — keeps upstream's separators, and the
+          tag editor stays the last spot on the wrapping meta line. */}
+      {parts[0]}
+      <AgentBadge run={run} />
+      {parts.slice(1).map((part, index) => (
+        <Fragment key={index + 1}>
+          <span className={cn('text-soft-foreground', dotClass(parts, index + 1))} aria-hidden="true">
+            ·
+          </span>
           {part}
         </Fragment>
       ))}
-      {/* The agent badge (fork): the composer pills name the engine, the header keeps the
-          one-click disclosure — runner/account/model/identity, plus an `auto` task's hops.
-          Rendered after the dots, as an affordance rather than a fact chip. */}
-      <AgentBadge run={run} />
     </div>
   )
 }

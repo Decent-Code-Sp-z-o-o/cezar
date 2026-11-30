@@ -172,8 +172,9 @@ describe('engine-authored continuation prompts are stamped, user ones are not', 
     const opening = openingMessage(id, 'continue-1')!;
     expect(opening.engineAuthored).toBe(true);
     // `hydrateQueuedContinuation` re-attaches the task text the queued continuation lost with the
-    // process; the engine prompt still leads verbatim.
+    // process (upstream's `resumeWithContext` phrasing); the engine prompt still leads verbatim.
     expect(String(opening.text).startsWith(RESTART_PROMPT)).toBe(true);
-    expect(String(opening.text)).toContain('Current task and queued updates:');
+    expect(String(opening.text)).toContain('The task:');
+    expect(String(opening.text)).toContain('do it');
   }, 120_000);
 });

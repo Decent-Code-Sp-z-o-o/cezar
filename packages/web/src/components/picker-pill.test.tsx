@@ -1,7 +1,13 @@
+import { QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createQueryClient } from '@/api/query-client'
 import { AUTO_RUNNER } from '@/routes/new-task-form'
 import { PICKER_SEARCH_THRESHOLD, PickerPill, RunnerPill, type RunnerAccountChoice } from './picker-pill'
+
+/** The RunnerPill block needs a QueryClient: upstream's Add-account wiring reads agent profiles. */
+const withClient = (ui: ReactNode) => <QueryClientProvider client={createQueryClient()}>{ui}</QueryClientProvider>
 
 // The pill triggers share aria-labels across cases ('Model' twice below, 'Runner' three times in
 // the RunnerPill block) — without an unmount, getByRole would find every case's node at once.
@@ -175,7 +181,7 @@ describe('RunnerPill', () => {
 
   it('stays concrete by default: no Auto row, and a pick names the runner', async () => {
     const onPick = vi.fn()
-    render(<RunnerPill runners={['claude', 'codex']} value="claude" accounts={accounts} onPick={onPick} />)
+    render(withClient(<RunnerPill runners={['claude', 'codex']} value="claude" accounts={accounts} onPick={onPick} />))
     fireEvent.pointerDown(screen.getByRole('button', { name: 'Runner' }))
     const options = await screen.findAllByRole('menuitemradio')
     expect(options).toHaveLength(3)
@@ -187,7 +193,7 @@ describe('RunnerPill', () => {
   it('leads with the Auto card when asked, and its pick is auto with no account', async () => {
     const onPick = vi.fn()
     render(
-      <RunnerPill runners={['claude', 'codex']} value="claude" accounts={accounts} withAuto onPick={onPick} />,
+      withClient(<RunnerPill runners={['claude', 'codex']} value="claude" accounts={accounts} withAuto onPick={onPick} />),
     )
     fireEvent.pointerDown(screen.getByRole('button', { name: 'Runner' }))
     const options = await screen.findAllByRole('menuitemradio')
@@ -200,7 +206,7 @@ describe('RunnerPill', () => {
   })
 
   it('shows the auto card as the selected row while the request is in force', () => {
-    render(<RunnerPill runners={['claude']} value="auto" accounts={accounts} withAuto onPick={() => {}} />)
+    render(withClient(<RunnerPill runners={['claude']} value="auto" accounts={accounts} withAuto onPick={() => {}} />))
     // `auto` carries no login, so the pill is the bare request, not an agent-and-login row.
     expect(screen.getByRole('button', { name: 'Runner' }).textContent?.replace(/\s+/g, ' ')).toContain('auto')
   })
