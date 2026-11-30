@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 
 import { hasAccountChoice, useAgentAccounts } from '@/api/agent-accounts'
-import { useConfig, useProviderStatus, useRunnerModels } from '@/api/queries'
+import { useConfig, useModelRefreshAction, useProviderStatus, useRunnerModels } from '@/api/queries'
 import type { CreateRunInput, Runner } from '@open-mercato/cezar-api-client'
 import { PickerPill, RunnerPill, type RunnerAccountChoice } from '@/components/picker-pill'
 import { ReasoningEffortPill } from '@/components/reasoning-effort-pill'
@@ -283,6 +283,7 @@ export function EnginePills({
   // Under `auto` no catalog is fetched — the model pill is the launch-resolved row.
   const catalogRunner: Runner = runner === 'auto' ? (resolved.defaultRunner ?? runners[0] ?? 'claude') : runner
   const catalog = useRunnerModels(catalogRunner, runner !== 'auto')
+  const refreshModels = useModelRefreshAction(catalogRunner)
   const models = modelsForRunner(
     runner,
     catalog.data,
@@ -345,6 +346,7 @@ export function EnginePills({
         onPick={(next) => onChange({ ...pick, model: next, reasoningEffort: null })}
         options={models.map((m) => ({ value: m.id, label: m.label, desc: m.desc }))}
         status={runner === 'auto' ? undefined : modelCatalogStatus(catalogRunner, catalog.data, catalog.isError)}
+        action={runner === 'auto' ? undefined : refreshModels}
       />
       <ReasoningEffortPill
         runner={catalogRunner}

@@ -21,6 +21,7 @@ import { AUTO_RUNNER, RUNNERS, type ComposerRunner } from '@/routes/new-task-for
 /** The mockup's `.chip` — defined once in `components/chip.tsx` (spec 2026-09-14-automations-redesign
  *  § Primitives) and re-exported here for the composer's existing importers. */
 import { chipChevron as chevron, chipClass } from '@/components/chip'
+import { useAddAccount } from '@/components/add-account/add-account-host'
 import { cn } from '@/lib/utils'
 
 export { chevron, chipClass }
@@ -47,6 +48,7 @@ export function PickerPill({
   status,
   searchPlaceholder,
   className,
+  action,
 }: {
   slot: string
   ariaLabel: string
@@ -66,6 +68,8 @@ export function PickerPill({
   searchPlaceholder?: string
   /** Extra trigger classes — the composer joins two pills into one `agent · model` chip. */
   className?: string
+  /** One command below the options (the runner pill's "Add account…", model pill's "Refresh models…"). */
+  action?: { label: string; slot: string; disabled?: boolean; onSelect: () => void } | undefined
 }) {
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState('')
@@ -216,6 +220,16 @@ export function PickerPill({
             {status}
           </DropdownMenuItem>
         ) : null}
+        {action ? (
+          <DropdownMenuItem
+            data-action={action.slot}
+            disabled={action.disabled}
+            className="border-t border-border text-label"
+            onSelect={action.onSelect}
+          >
+            {action.label}
+          </DropdownMenuItem>
+        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   )
@@ -292,6 +306,12 @@ export function RunnerPill({
   className?: string
 }) {
   const available = RUNNERS.filter((r) => runners.includes(r.id))
+  const addAccount = useAddAccount()
+  // `auto` names no CLI to add an account for — only a concrete runner speaks for the menu.
+  const concreteValue = value === 'auto' ? undefined : value
+  const addFor = concreteValue !== undefined && addAccount?.capable.includes(concreteValue)
+    ? concreteValue
+    : available.find((runner) => addAccount?.capable.includes(runner.id))?.id
   // The Auto card leads when offered, before every concrete row — and carries no login rows of
   // its own: a request that names no backend has no account to pick.
   const options = [
@@ -331,6 +351,12 @@ export function RunnerPill({
         onPick(runner as ComposerRunner, picked ?? null)
       }}
       options={options}
+      // A new login is selected here once it signs in (spec 2026-11-24-add-account-in-cockpit).
+      action={addAccount && addFor ? {
+        label: 'Add account…',
+        slot: 'runner-pill-add-account',
+        onSelect: () => addAccount.open({ provider: addFor, onAdded: (profile) => onPick(profile.provider as Runner, profile.id) }),
+      } : undefined}
     />
   )
 }
