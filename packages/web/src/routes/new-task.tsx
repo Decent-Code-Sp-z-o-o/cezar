@@ -21,9 +21,10 @@ import { Link, useNavigate } from '@/lib/project-router'
 
 import { createRun, getLaunchKey, putConfig, putUiState } from '@/api/client'
 import { useProjectScope } from '@/api/project-scope-context'
-import { hasAccountChoice, useAgentAccounts, useSelectedAccountCheck } from '@/api/agent-accounts'
+import { hasAccountChoice, isHeldApiKeyState, signedOutAccountMessage, useAgentAccounts, useSelectedAccountCheck } from '@/api/agent-accounts'
 import {
   queryKeys,
+  useAgentFallbackPolicy,
   useConfig,
   useHealth,
   useProviderStatus,
@@ -80,7 +81,8 @@ import {
   orderSkillsByUsage,
 } from '@/lib/skills'
 import { cn } from '@/lib/utils'
-import { usableRunners } from '@/lib/provider-status'
+import { PROVIDER_LABELS } from '@/lib/provider-auth-alert'
+import { RUNNER_ORDER, usableRunners } from '@/lib/provider-status'
 
 import {
   bookmarkletRunBody,
@@ -317,58 +319,111 @@ export function NewTaskRoute() {
   }, [autoText, sourcesReady])
 
   const providers = useProviderStatus()
-  const runners = usableRunners(providers.data)
+  const composerProjectId = urlProjectId ?? activeProjectId ?? 'default'
+  const projectRoot = projectList.find((project) => project.id === composerProjectId)?.root
+    ?? (draftProjectId === null && health.data?.capabilities.localHandoff ? health.data.repoRoot : undefined)
+  const { accounts, profiles, profilesVisible, hostPaths, repoAccount } = useAgentAccounts(projectRoot)
+  const usable = usableRunners(providers.data)
   const defaultRunner = config.data?.defaultRunner
   const preferredRunner = defaultRunner ?? 'claude'
   // The Auto request (spec 2026-10-12-auto-provider-selection) is decided BEFORE the concrete
   // resolution: it names no backend, so no provider probe can retire it — cezar picks the runner
   // and the model at launch. Everything else resolves exactly as it always did.
+  const draftAgentProfile = draft.agentProfile
+  // An explicit account pins its runner through status refreshes and deletion. Older drafts
+  // made from Options may have saved only the account id.
+  const pinnedRunner = draftAgentProfile === null ? null : draft.runner
+    ?? profiles.find((profile) => !profile.isDefault && profile.id === draftAgentProfile)?.provider
+    ?? preferredRunner
+  // Include alternate connected accounts in the picker even if this runner's discovered login
+  // is signed out. The submit check below judges only the row that will actually run.
+  const runners = RUNNER_ORDER.filter((id) => usable.includes(id) ||
+    (providers.data?.providers.some((row) => row.provider === id && row.enabled && row.status !== 'not-installed')
+      && profiles.some((profile) => profile.provider === id && (profile.apiKey?.state === 'connected'
+        || (repoAccount?.[id] === profile.id && isHeldApiKeyState(profile.apiKey?.state))))))
   const runner: ComposerRunner | null =
-    runners.length === 0
-      ? null
-      : draft.runner === 'auto'
-        ? 'auto'
-        : resolveRunner(draft.runner, runners, preferredRunner)
+    draft.runner === 'auto'
+      ? 'auto'
+      : (pinnedRunner ?? (runners.length > 0 ? resolveRunner(draft.runner, runners, preferredRunner) : null))
   const displayRunner = runner ?? preferredRunner
-  const providersReady = providers.isSuccess && runners.length > 0
+  const providersReady = providers.isSuccess && runner !== null
+  // A draft account belonging to ANOTHER runner is ignored rather than sent: switching runner must
+  // not silently carry a foreign account along. Under `auto` NO account is named — the launch's
+  // own resolution picks the login (spec 2026-10-12-auto-provider-selection).
+  const agentProfile = displayRunner !== 'auto' ? draftAgentProfile : null
   // The catalog belongs to a CONCRETE runner: under `auto` the model pill is collapsed and no
   // model is pinned, so the request is not even fired — the runner named here is only the hook's
   // concrete-typed stand-in, and the status line under the pill is suppressed with it.
   const catalogRunner: Runner = displayRunner === 'auto' ? preferredRunner : displayRunner
-  const catalog = useRunnerModels(catalogRunner, displayRunner !== 'auto')
+  const selectedAccount = agentProfile ?? repoAccount?.[catalogRunner] ?? DEFAULT_AGENT_ACCOUNT_ID
+  const endpointModels = profiles.find((profile) => profile.provider === displayRunner && profile.id === selectedAccount)?.endpointModels
+  const catalog = useRunnerModels(catalogRunner, displayRunner !== 'auto' && endpointModels === undefined)
   const refreshModels = useModelRefreshAction(catalogRunner)
+  const runnerCatalog = endpointModels === undefined ? catalog.data : undefined
   const modelsLocked = config.data?.modelsLocked === true
-  const models = runner !== null && runner !== 'auto'
-    ? modelsForRunner(runner, catalog.data, [draft.model, config.data?.defaultModels?.[runner]])
-    : []
-  const model = runner !== null && runner !== 'auto'
-    ? resolveModel(modelsLocked ? null : draft.model, runner, config.data?.defaultModels, catalog.data)
-    : ''
-  const reasoningEffort = runner !== null && runner !== 'auto'
-    ? resolveReasoningEffort(draft.reasoningEffort, runner, model, catalog.data)
-    : ''
-  const reasoningEfforts = runner !== null && runner !== 'auto'
-    ? reasoningEffortsForModel(runner, model, catalog.data)
-    : []
-  // Agent accounts (spec 2026-07-29-agent-profiles). These are rows of the RUNNER pill rather than
-  // a pill of their own — `claude · Default` / `claude · Klaudiusz` / `codex` — so what will run is
-  // readable at a glance instead of assembled from two controls. An agent with a single login stays
-  // a single row, which is why a host with no extra accounts sees the list it always saw.
-  const { accounts: accountChoices, repoAccount } = useAgentAccounts()
-  // A draft account belonging to ANOTHER runner is ignored rather than sent: switching runner must
-  // not silently carry a foreign account along.
-  const agentProfile = accountChoices.some(
-    (choice) => choice.provider === displayRunner && choice.id === draft.agentProfile,
-  )
-    ? draft.agentProfile
-    : null
+  const projectModels = config.data?.defaultModels
+  const models = runner === null || runner === 'auto'
+    ? []
+    : endpointModels === undefined
+      ? modelsForRunner(runner, runnerCatalog, [draft.model, projectModels?.[runner]])
+      : [{ id: '', label: 'auto', desc: '' }, ...[...new Set(endpointModels)].map((id) => ({ id, label: id, desc: '' }))]
+  let model = ''
+  if (runner !== null && runner !== 'auto') {
+    if (endpointModels === undefined) {
+      model = resolveModel(modelsLocked ? null : draft.model, runner, projectModels, runnerCatalog)
+    } else if (!modelsLocked) {
+      const configured = projectModels?.[runner]
+      if (draft.model === '' || (draft.model !== null && endpointModels.includes(draft.model))) model = draft.model
+      else if (configured && endpointModels.includes(configured)) model = configured
+      else if (endpointModels.length === 1) model = endpointModels[0] ?? ''
+    }
+  }
+  const reasoningEffort = runner === null || runner === 'auto'
+    ? ''
+    : resolveReasoningEffort(draft.reasoningEffort, runner, model, runnerCatalog)
+  const reasoningEfforts = runner === null || runner === 'auto'
+    ? []
+    : reasoningEffortsForModel(runner, model, runnerCatalog)
+  const selectedChoice = accounts.find((choice) => choice.provider === displayRunner && choice.id === selectedAccount)
+  const unavailablePick = agentProfile !== null && agentProfile !== DEFAULT_AGENT_ACCOUNT_ID && profilesVisible && !selectedChoice
+  const accountChoices = unavailablePick
+    // catalogRunner: a stale pick is only shown on a concrete runner's pill (auto names no account).
+    ? [...accounts, { provider: catalogRunner, id: agentProfile, label: agentProfile, configDir: '' }]
+    : accounts
   // The account this task will actually run on — what the server's gate judges (ac53a6ef).
   // Under `auto` no account is named — the selector picks the backend at launch — so the
   // pre-Start check stands down; the server gate stays the boundary either way.
-  const accountCheck = useSelectedAccountCheck(
-    catalogRunner,
-    displayRunner === 'auto' ? null : (agentProfile ?? repoAccount?.[displayRunner]),
-  )
+  const accountCheck = useSelectedAccountCheck(catalogRunner, displayRunner === 'auto' ? null : selectedAccount)
+  const selectedProvider = providers.data?.providers.find((row) => row.provider === displayRunner)
+  const [startChoice, setStartChoice] = useState<StartChoice | null>(null)
+  const fallbackProjectId = accountCheck.held && agentProfile === null && startChoice === null && profilesVisible && hostPaths
+    ? composerProjectId
+    : null
+  const fallback = useAgentFallbackPolicy(fallbackProjectId)
+  const policy = fallbackProjectId === null ? undefined : fallback.data
+  const fallbackLoading = fallbackProjectId !== null && fallback.isPending
+  // Only rule out a backup when the policy definitively does. The server checks its candidates'
+  // eligibility and owns admission when the policy cannot be read, including on paired phones.
+  let fallbackBlock: string | null = null
+  if (policy && !policy.enabled) {
+    fallbackBlock = 'Automatic fallback is off.'
+  } else if (policy && !policy.candidates.some((candidate) => candidate.provider !== displayRunner || candidate.profileId !== selectedAccount)) {
+    fallbackBlock = 'No backup account is configured.'
+  }
+  const heldBlock = accountCheck.held && (agentProfile !== null || startChoice !== null || fallbackBlock)
+    ? [accountCheck.held, fallbackBlock, 'Choose another account or check this account in Settings.'].filter(Boolean).join(' ')
+    : null
+  let unavailableAccount: string | null = null
+  if (unavailablePick) {
+    // catalogRunner, not displayRunner: neither branch is reachable under `auto` (no account is
+    // named, and an `auto` pin never pins a provider), and the label map speaks concrete runners.
+    unavailableAccount = `${PROVIDER_LABELS[catalogRunner]} account "${agentProfile.replace(/"/g, '')}" is unavailable. Choose another account for this task.`
+  } else if (pinnedRunner !== null && pinnedRunner !== 'auto' && providers.isSuccess && (!selectedProvider?.enabled || selectedProvider.status === 'not-installed')) {
+    unavailableAccount = `${PROVIDER_LABELS[catalogRunner]} is unavailable. Check Settings → Agents → Providers, or choose another agent for this task.`
+  } else if (providersReady && displayRunner !== 'auto' && selectedAccount === DEFAULT_AGENT_ACCOUNT_ID && (agentProfile !== null || hostPaths) && !usable.includes(displayRunner)) {
+    unavailableAccount = signedOutAccountMessage(displayRunner, selectedChoice?.label ?? 'Default')
+  }
+  const accountBlock = unavailableAccount ?? heldBlock ?? (accountCheck.held ? null : accountCheck.blocked)
 
   // A cold /new load mounts the textarea disabled while provider status is checked. Restore
   // the route's autofocus contract once that check enables the form, but never steal focus if
@@ -502,14 +557,14 @@ export function NewTaskRoute() {
   useEffect(() => {
     if (deepLinkHandled.current) return
     if (!deepLink.auto || deepLink.ref === '') return
-    if (providers.isPending) return
+    if (providers.isPending || fallbackLoading) return
     if (scheduleRequest.current) {
       deepLinkHandled.current = true
       setAutoStarting(false)
       setNotice({ kind: 'prefill' })
       return
     }
-    if (!providersReady || runner === null) {
+    if (!providersReady || runner === null || (agentProfile === null && (unavailableAccount || heldBlock))) {
       deepLinkHandled.current = true
       // Authentication could not be established: keep the deep-link intent in the disabled
       // composer and let the provider gate explain whether this is an error or missing setup.
@@ -567,7 +622,7 @@ export function NewTaskRoute() {
       }
       setAutoStarting(false)
     })()
-  }, [config.isPending, defaultRunner, providers.isPending, providersReady, runner]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [agentProfile, config.isPending, defaultRunner, fallbackLoading, heldBlock, providers.isPending, providersReady, runner, unavailableAccount]) // eslint-disable-line react-hooks/exhaustive-deps
   // The prefill toast waits for the pickers' data: whether the skill exists decides the
   // wording, and the unknown-skill case rewrites the draft the way legacy did (intent into
   // the text, quick-task as the source — its planner resolves skills from prose).
@@ -593,7 +648,6 @@ export function NewTaskRoute() {
       ?.focus()
   }, [notice, sourcesReady]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const [startChoice, setStartChoice] = useState<StartChoice | null>(null)
   const [scheduleBlocked, setScheduleBlocked] = useState<string>()
   const [scheduleLabel, setScheduleLabel] = useState<{ text: string; title: string }>()
   const [scheduleOpen, setScheduleOpen] = useState(false)
@@ -720,9 +774,11 @@ export function NewTaskRoute() {
             : 'Connect an agent provider before starting a task.',
       )
     }
-    if (accountCheck.blocked !== null) {
+    if (unavailableAccount !== null) throw new Error(unavailableAccount)
+    if (heldBlock !== null && startChoice === null) throw new Error(heldBlock)
+    if (accountBlock !== null) {
       const blocked = await accountCheck.verify()
-      if (blocked !== null) throw new Error(blocked)
+      if (blocked !== null) throw new Error(heldBlock ?? blocked)
     }
     if (!sourcesReady) {
       // Rejection restores the draft — nothing typed is lost to a race with the pickers.
@@ -774,32 +830,34 @@ export function NewTaskRoute() {
     ?? 'this project'
   const baseBranch = repo.data?.info ? repo.data.baseBranch ?? repo.data.info.branch : undefined
   // Shown when there is a choice to make: more than one runner, or more than one login for one
-  // of them. A host with neither sees no runner pill, exactly as before.
-  const runnerChoice = runners.length > 1 || runners.some((id) => hasAccountChoice(accountChoices, id))
+  // of them. A host with neither sees no runner pill, exactly as before. An `auto` pin adds no
+  // row — the pill's own Auto card (`withAuto`) already offers it.
+  const runnerChoices = pinnedRunner !== null && pinnedRunner !== 'auto' && !runners.includes(pinnedRunner) ? [...runners, pinnedRunner] : runners
+  const runnerChoice = runnerChoices.length > 1 || runnerChoices.some((id) => hasAccountChoice(accountChoices, id))
   const modelLabel = models.find((m) => m.id === model)?.label ?? 'auto'
+  const pickAgent = (next: ComposerRunner, picked: string | null) => {
+    // `auto` names no account of its own — the preferred runner's repo default stands in, the
+    // same concrete stand-in the catalog uses (spec 2026-10-12-auto-provider-selection).
+    const concrete = next === 'auto' ? preferredRunner : next
+    const nextAccount = picked ?? repoAccount?.[concrete] ?? DEFAULT_AGENT_ACCOUNT_ID
+    const nextUsesEndpoint = profiles.some((profile) => profile.provider === concrete && profile.id === nextAccount && profile.endpointModels !== undefined)
+    // Native logins on the same runner share a catalog. Each endpoint has its own.
+    const resetModel = next !== displayRunner || (nextAccount !== selectedAccount && (endpointModels !== undefined || nextUsesEndpoint))
+    update({ runner: next, agentProfile: picked, ...(resetModel ? { model: null, reasoningEffort: null } : {}) })
+  }
   /** ONE `agent · model` chip: the runner pill and the model pill joined at the hip. */
   const enginePill = (
     <span data-slot="engine-pill" className="inline-flex min-w-0 max-w-full items-center">
       {runnerChoice ? (
         <RunnerPill
-          runners={runners}
+          runners={runnerChoices}
           value={displayRunner}
           withAuto
           accounts={accountChoices}
           account={agentProfile}
           repoAccount={repoAccount}
           className={engineLeftClass}
-          // Changing the AGENT clears the model pin: presets are per-runner, so a kept
-          // model would be one the new runner does not have. Changing only the account
-          // keeps it — the model catalog is the same either way. Switching to `auto`
-          // clears it for the same reason: the launch picks the model itself.
-          onPick={(next, picked) =>
-            update({
-              runner: next,
-              agentProfile: picked,
-              ...(next === displayRunner ? {} : { model: null, reasoningEffort: null }),
-            })
-          }
+          onPick={pickAgent}
           disabled={!providersReady}
         />
       ) : null}
@@ -825,8 +883,8 @@ export function NewTaskRoute() {
         onPick={(next) => update({ model: next, reasoningEffort: null })}
         options={models.map((m) => ({ value: m.id, label: m.label, desc: m.desc }))}
         searchPlaceholder="Search models…"
-        status={runner === 'auto' ? undefined : modelCatalogStatus(catalogRunner, catalog.data, catalog.isError)}
-        action={runner === 'auto' ? undefined : refreshModels}
+        status={runner === 'auto' || endpointModels !== undefined ? undefined : modelCatalogStatus(catalogRunner, runnerCatalog, catalog.isError)}
+        action={runner === 'auto' || endpointModels !== undefined ? undefined : refreshModels}
       />
     </span>
   )
@@ -861,7 +919,6 @@ export function NewTaskRoute() {
   // The row speaks concrete runners, so under `auto` the preferred runner stands in — the same
   // stand-in the catalog uses; the launch itself names no account.
   const logins = accountChoices.filter((choice) => choice.provider === catalogRunner)
-  const selectedAccount = agentProfile ?? repoAccount?.[catalogRunner] ?? DEFAULT_AGENT_ACCOUNT_ID
   // Effort speaks concrete runners too — under `auto` the catalog is disabled and no effort is
   // offered, so the preferred runner stands in here exactly as it does for the catalog.
   const effortOffered = runner !== null && reasoningEffortOffered(catalogRunner, model, reasoningEfforts)
@@ -930,7 +987,7 @@ export function NewTaskRoute() {
               value={selectedAccount}
               disabled={!providersReady}
               hint="Which login of this agent runs the task"
-              onPick={(picked) => update({ agentProfile: picked })}
+              onPick={(picked) => pickAgent(displayRunner, picked)}
               // The folder, because the labels are cezar's invention and the folder is the account.
               options={logins.map((login) => ({ value: login.id, label: login.label, desc: login.configDir }))}
             />
@@ -1108,7 +1165,8 @@ export function NewTaskRoute() {
           ariaLabel="Describe a task for the agent"
           sendAriaLabel={startChoice ? 'Schedule task' : 'Start task'}
           sendLabel={startChoice ? 'Schedule task' : 'Start'}
-          submitDisabled={!!scheduleRecovery || recovering || !sourcesReady || (!!startChoice && !scheduleReady)}
+          submitDisabled={!!scheduleRecovery || recovering || !sourcesReady
+            || unavailableAccount !== null || (startChoice ? !scheduleReady : heldBlock !== null || fallbackLoading)}
           disabled={!providersReady}
           disabledReason={
             providers.isPending
@@ -1237,13 +1295,13 @@ export function NewTaskRoute() {
           </p>
         ) : null}
 
-        {accountCheck.blocked !== null ? (
+        {accountBlock !== null ? (
           <p
             data-slot="account-signed-out"
             role="alert"
             className="mt-2 rounded-md border border-destructive/30 bg-destructive/[0.07] px-3 py-1.5 text-xs text-muted-foreground"
           >
-            {accountCheck.blocked}{' '}
+            {accountBlock}{' '}
             {/* Global settings sit outside every project scope — react-router's own Link. */}
             <GlobalLink
               to="/settings/global/accounts"
