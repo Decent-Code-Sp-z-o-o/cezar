@@ -429,6 +429,18 @@ describe('resolveCapabilities — lifecycle webhooks', () => {
   });
 });
 
+describe('resolveCapabilities — trial mode', () => {
+  it('omits trial by default and sets trial: true only for CEZ_TRIAL=1', () => {
+    const off = resolveCapabilities({});
+    expect(off).not.toHaveProperty('trial');
+    expect(capabilitiesSchema.strict().parse(off)).toEqual(off);
+
+    const on = resolveCapabilities({ CEZ_TRIAL: '1' });
+    expect(on.trial).toBe(true);
+    expect(capabilitiesSchema.strict().parse(on)).toEqual(on);
+  });
+});
+
 describe('webhook platform availability', () => {
   it.each(['linux', 'darwin', 'win32', 'freebsd'])('reports platform support independently of opt-in on %s', platform => {
     const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
@@ -440,7 +452,7 @@ describe('webhook platform availability', () => {
         expect(capabilitiesSchema.strict().parse(capabilities)).toEqual(capabilities);
         expect(capabilities.webhooks).toBe(supported && flag === '1');
         expect(capabilities).toEqual({
-          localHandoff: true, terminal: true, designMode: true, designPicker: 'mirror',
+          localHandoff: true, terminal: true, webTerminal: false, designMode: true, designPicker: 'mirror',
           followups: false, projectWorkspace: true, phonePairing: true, singleProject: false,
           automations: true, managers: true, managerSystemNotifications: MANAGER_NOTIFY,
           dispatch: true, tokenMetrics: true, tokenUsageMetrics: true, costMetrics: true,
