@@ -50,6 +50,7 @@ export const TREE_GUARDS = {
   'packages/cezar/src/impact/impact-cli.test.ts': [CEZAR],
   'packages/cezar/src/index-env.test.ts': [CEZAR],
   'packages/cezar/src/unclean-exit.test.ts': [CEZAR],
+  'packages/cezar/src/cez-bin-source.test.ts': [CEZAR],
   'packages/cezar/src/server/managers-api.test.ts': [CEZAR],
   'packages/cezar/src/server/manager-routing-e2e.test.ts': [CEZAR],
   'packages/cezar/src/core/runner-union.test.ts': ['packages/contract/src/', 'packages/api-client/src/', CEZAR, WEB],
@@ -69,6 +70,8 @@ export const TREE_GUARDS = {
   'packages/cezar/src/git-worktree-skill-links.test.ts': [`${CEZAR}git-worktree.ts`],
   'packages/cezar/src/core/process-signals.test.ts': [`${CEZAR}core/process-signals.ts`],
   'packages/cezar/src/core/usage-windows.test.ts': ['packages/contract/src/usage-windows.ts'],
+  // The shell ↔ cezar notification contract, shared with src-tauri's own tests (#2820).
+  'packages/cezar/src/managers/system-notify.test.ts': ['packages/desktop/src-tauri/fixtures/notify-contract.json'],
   'packages/cezar/src/webhooks/transport-diagnostics.test.ts': [`${CEZAR}webhooks/`, `${CEZAR}core/secret-redaction.ts`],
   'packages/cezar/src/webhooks/transport-loopback.test.ts': [`${CEZAR}webhooks/`, `${CEZAR}core/secret-redaction.ts`],
   'packages/cezar/src/workflows/node-outputs-parity.test.ts': [`${WEB}lib/workflow-node-outputs.ts`],
@@ -77,6 +80,9 @@ export const TREE_GUARDS = {
   'packages/cezar/src/workspace/home-safety-isolation.test.ts': [`${CEZAR}workspace/`, `${CEZAR}paths.ts`],
   // Cockpit sweeps over source text.
   'packages/web/src/design-guardian.test.ts': [WEB, 'packages/web/e2e/'],
+  // Design mode: discover every `*.scenarios.tsx` on disk, and run or read the `design/` CLI and fixtures.
+  'packages/web/src/design-mode-exclusion.test.ts': [WEB, 'packages/web/design/'],
+  'packages/web/src/design-html-build.test.ts': [WEB, 'packages/web/design/'],
   // `?raw` imports: vitest's graph does not follow them to the file on disk.
   'packages/web/src/dashboard-loading.test.ts': [`${WEB}routes.tsx`],
   'packages/web/src/components/kit-contract.test.ts': [`${WEB}components/`],
@@ -109,7 +115,7 @@ export const TREE_GUARDS = {
   'packages/web/src/brand-asset.test.ts': [`${WEB}styles/index.css`],
   'packages/web/src/lib/device-identity.test.ts': [`${WEB}styles/index.css`],
   'packages/web/src/routes/task-thread/markdown.test.tsx': [`${WEB}styles/index.css`],
-  'packages/web/src/styles/checklist-shimmer.test.ts': [`${WEB}styles/index.css`],
+  'packages/web/src/styles/working-shimmer.test.ts': [`${WEB}styles/index.css`],
   'packages/web/src/styles/onboarding-accent.test.ts': [`${WEB}styles/index.css`],
   'packages/desktop/scripts/notch-ui.test.mjs': [`${WEB}routes/manager/manager-avatar.tsx`, 'packages/contract/src/managers.ts'],
   'packages/desktop/scripts/macos-icon.test.mjs': ['packages/desktop/scripts/icon.mjs'],

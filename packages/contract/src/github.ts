@@ -11,9 +11,13 @@ import { z } from 'zod';
  * `reason` it must re-check on the happy path.
  */
 
+/** Non-null CI check rollup state for a pull request. */
+export const prChecksStatusSchema = z.enum(['passing', 'failing', 'pending']);
+export type PrChecksStatus = z.infer<typeof prChecksStatusSchema>;
+
 /** The single enum a PR row's checks glyph renders. `null` = no CI configured. Module-local: the
  *  name is unprefixed, and nothing outside this family speaks it. */
-const checksGlyphSchema = z.enum(['passing', 'failing', 'pending']).nullable();
+const checksGlyphSchema = prChecksStatusSchema.nullable();
 
 /**
  * One issue or pull request, flattened for the cockpit (`ForgeItem` server-side).
@@ -229,6 +233,8 @@ export const githubRefStatusDataSchema = z.discriminatedUnion('available', [
      * also what it answers while it is still computing) is never listed.
      */
     conflicts: z.array(z.number()).optional(),
+    /** Open PRs whose mergeability GitHub is still computing (UNKNOWN); absent when none or unknown. */
+    mergeUnknown: z.array(z.number()).optional(),
     /** Open PRs GitHub reports clean and mergeable in a repository the viewer can write to. */
     mergeReady: z.record(z.number(), z.string()).optional(),
     recheckAfterMs: recheckAfterMsSchema,
@@ -451,6 +457,8 @@ export const githubPrMergeStateSchema = z.object({
   blockers: z.array(z.object({ code: z.string(), message: z.string() })),
   canMerge: z.boolean(),
   canOverride: z.boolean(),
+  /** The user's gh can push to the head branch: its own repo, or a fork maintainers may edit. Absent: unknown. */
+  pushable: z.boolean().optional(),
 });
 export type GithubPrMergeState = z.infer<typeof githubPrMergeStateSchema>;
 

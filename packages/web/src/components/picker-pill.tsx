@@ -295,6 +295,8 @@ export function RunnerPill({
   value,
   onPick,
   withAuto = false,
+  automatic = false,
+  onAutomatic,
   disabled = false,
   accounts = [],
   account = null,
@@ -310,6 +312,10 @@ export function RunnerPill({
    *  path has no auto resolution — the request is resolved at launch only, so letting a
    *  reopened session ask for it would send a value nothing answers. */
   withAuto?: boolean
+  /** When `onAutomatic` is provided and `automatic` is true, neither runner nor account is pinned. */
+  automatic?: boolean
+  /** Offers an "Automatic" option that clears any explicit runner/account pin. */
+  onAutomatic?: () => void
   disabled?: boolean
   /** Every login for every runner, discovered accounts included. Empty = the zero-config host. */
   accounts?: readonly RunnerAccountChoice[]
@@ -326,31 +332,37 @@ export function RunnerPill({
   const addFor = concreteValue !== undefined && addAccount?.capable.includes(concreteValue)
     ? concreteValue
     : available.find((runner) => addAccount?.capable.includes(runner.id))?.id
+  const runnerOptions = available.flatMap((runner) => {
+    const logins = accounts.filter((entry) => entry.provider === runner.id)
+    // One login is not a choice, so it does not become a row of its own — the agent is the row.
+    if (logins.length < 2) return [{ value: choiceValue(runner.id, null), label: runner.id, desc: runner.desc }]
+    return logins.map((login) => ({
+      value: choiceValue(runner.id, login.id),
+      label: `${runner.id} · ${login.label}`,
+      // The folder, because the label is cezar's invention and the folder is the account.
+      desc: login.configDir,
+    }))
+  })
   // The Auto card leads when offered, before every concrete row — and carries no login rows of
-  // its own: a request that names no backend has no account to pick.
+  // its own: a request that names no backend has no account to pick. The unpinned Automatic
+  // option (workspace routing) sits right after it when the surface offers one.
   const options = [
     ...(withAuto ? [{ value: AUTO_RUNNER.id, label: AUTO_RUNNER.label, desc: AUTO_RUNNER.desc }] : []),
-    ...available.flatMap((runner) => {
-      const logins = accounts.filter((entry) => entry.provider === runner.id)
-      // One login is not a choice, so it does not become a row of its own — the agent is the row.
-      if (logins.length < 2) return [{ value: choiceValue(runner.id, null), label: runner.id, desc: runner.desc }]
-      return logins.map((login) => ({
-        value: choiceValue(runner.id, login.id),
-        label: `${runner.id} · ${login.label}`,
-        // The folder, because the label is cezar's invention and the folder is the account.
-        desc: login.configDir,
-      }))
-    }),
+    ...(onAutomatic ? [{ value: '', label: 'Automatic', desc: 'Follow workspace agent routing (or project default)' }] : []),
+    ...runnerOptions,
   ]
 
-  // What is selected right now: the override if the user made one, else whatever the repo resolves
-  // to, else the discovered account. Falls back to the plain runner row for an agent with one login
-  // — and for an override naming an account that has since been deleted, which must not leave the
-  // pill pointing at nothing. `auto` sits outside all of that: no backend, so no account anywhere.
+  // What is selected right now: "Automatic" when unpinned on a surface that supports it, else the
+  // override if the user made one, else whatever the repo resolves to, else the discovered account.
+  // Falls back to the plain runner row for an agent with one login — and for an override naming an
+  // account that has since been deleted, which must not leave the pill pointing at nothing. `auto`
+  // sits outside all of that: no backend, so no account anywhere.
   const selected = value === 'auto' ? null : account ?? repoAccount?.[value] ?? DEFAULT_AGENT_ACCOUNT_ID
-  const value_ = options.some((option) => option.value === choiceValue(value, selected))
-    ? choiceValue(value, selected)
-    : choiceValue(value, null)
+  const value_ = onAutomatic && automatic
+    ? ''
+    : options.some((option) => option.value === choiceValue(value, selected))
+      ? choiceValue(value, selected)
+      : choiceValue(value, null)
 
   return (
     <PickerPill
@@ -361,6 +373,10 @@ export function RunnerPill({
       disabled={disabled}
       className={className}
       onPick={(next) => {
+        if (next === '' && onAutomatic) {
+          onAutomatic()
+          return
+        }
         const [runner, picked] = next.split(':')
         onPick(runner as ComposerRunner, picked ?? null)
       }}

@@ -29,7 +29,7 @@ const CONFIG: WorkspaceConfigResponse = {
     // The fork's auto provider selection (spec 2026-10-12-auto-provider-selection, Q6 defaults).
     autoProvider: { enabled: true, maxFailovers: 3, maxWaitMinutes: 10 },
     memoryLimitMb: null,
-    maxActiveWorktrees: 6, maxHeavyRuns: 2, worktreeRetentionDefault: 10, worktreeIdleDaysDefault: 7, archivedTaskDeleteDaysDefault: 90, worktreeRemoveGraceHours: 24, runsKept: 300, automationRunsKept: 300, diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 },
+    maxActiveWorktrees: 6, maxHeavyRuns: 2, worktreeRetentionDefault: 10, worktreeIdleDaysDefault: 7, archivedTaskDeleteDaysDefault: 90, taskFinishDefault: 'stop', worktreeRemoveGraceHours: 24, runsKept: 300, automationRunsKept: 300, diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 },
   },
   agentDefaults: {},
 }

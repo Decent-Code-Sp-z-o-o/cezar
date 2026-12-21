@@ -112,8 +112,8 @@ describe('workspace config', () => {
     expect(config.schemaVersion).toBe(0);
     expect(config.browseRoot).toBe('~/');
     expect(config.projectsDir).toBe('~/cezar/projects');
-    // fork's autoProvider defaults beside upstream's maxActiveWorktrees/maxHeavyRuns/stall/worktreeRemoveGraceHours.
-    expect(config.resources).toEqual({ maxParallel: 2, maxMonitoringSessions: 2, maxActiveWorktrees: 6, maxHeavyRuns: 2, idleTimeoutMinutes: 15, stallTimeoutMinutes: 10, monitoringWakeIntervalMinutes: 5, autoResumeOnUsageLimit: true, autoProvider: { enabled: true, maxFailovers: 3, maxWaitMinutes: 10 }, memoryLimitMb: null, worktreeRetentionDefault: 10, worktreeIdleDaysDefault: 7, archivedTaskDeleteDaysDefault: 90, worktreeRemoveGraceHours: 24, diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 } });
+    // fork's autoProvider defaults beside upstream's maxActiveWorktrees/maxHeavyRuns/stall/worktreeRemoveGraceHours/taskFinishDefault.
+    expect(config.resources).toEqual({ maxParallel: 2, maxMonitoringSessions: 2, maxActiveWorktrees: 6, maxHeavyRuns: 2, idleTimeoutMinutes: 15, stallTimeoutMinutes: 10, monitoringWakeIntervalMinutes: 5, autoResumeOnUsageLimit: true, autoProvider: { enabled: true, maxFailovers: 3, maxWaitMinutes: 10 }, memoryLimitMb: null, worktreeRetentionDefault: 10, worktreeIdleDaysDefault: 7, archivedTaskDeleteDaysDefault: 90, taskFinishDefault: 'stop', worktreeRemoveGraceHours: 24, diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 } });
     expect(config.composerDefaults).toEqual({});
     expect(config.projects).toEqual([]);
     expect(warn).not.toHaveBeenCalled();
@@ -318,14 +318,14 @@ describe('workspace config', () => {
       schemaVersion: 'two',
       browseRoot: 42,
       projectsDir: 42,
-      resources: { maxParallel: 99, maxMonitoringSessions: 99, maxActiveWorktrees: 0, maxHeavyRuns: 'many', idleTimeoutMinutes: 9999, monitoringWakeIntervalMinutes: 0, memoryLimitMb: 'lots', worktreeRetentionDefault: -1 },
+      resources: { maxParallel: 99, maxMonitoringSessions: 99, maxActiveWorktrees: 0, maxHeavyRuns: 'many', idleTimeoutMinutes: 9999, monitoringWakeIntervalMinutes: 0, memoryLimitMb: 'lots', worktreeRetentionDefault: -1, taskFinishDefault: 'merge' },
       projects: [project('good')],
     });
     const config = await loadWorkspaceConfig();
     expect(config.schemaVersion).toBe(0);
     expect(config.browseRoot).toBe('~/');
     expect(config.projectsDir).toBe('~/cezar/projects');
-    expect(config.resources).toEqual({ maxParallel: 2, maxMonitoringSessions: 2, maxActiveWorktrees: 6, maxHeavyRuns: 2, idleTimeoutMinutes: 15, stallTimeoutMinutes: 10, monitoringWakeIntervalMinutes: 5, autoResumeOnUsageLimit: true, autoProvider: { enabled: true, maxFailovers: 3, maxWaitMinutes: 10 }, memoryLimitMb: null, worktreeRetentionDefault: 10, worktreeIdleDaysDefault: 7, archivedTaskDeleteDaysDefault: 90, worktreeRemoveGraceHours: 24, diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 } });
+    expect(config.resources).toEqual({ maxParallel: 2, maxMonitoringSessions: 2, maxActiveWorktrees: 6, maxHeavyRuns: 2, idleTimeoutMinutes: 15, stallTimeoutMinutes: 10, monitoringWakeIntervalMinutes: 5, autoResumeOnUsageLimit: true, autoProvider: { enabled: true, maxFailovers: 3, maxWaitMinutes: 10 }, memoryLimitMb: null, worktreeRetentionDefault: 10, worktreeIdleDaysDefault: 7, archivedTaskDeleteDaysDefault: 90, taskFinishDefault: 'stop', worktreeRemoveGraceHours: 24, diskGuard: { minFreePercent: 10, minFreeGb: 5, maxWorktreesGb: 20 } });
     expect(config.projects).toEqual([project('good')]);
   });
 

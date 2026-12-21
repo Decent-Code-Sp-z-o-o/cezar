@@ -99,20 +99,21 @@ export type StartTodoResponse = z.infer<typeof startTodoResponseSchema>;
 /**
  * `POST /todos/:id/start`. No body keeps the historic host-default behavior; a supplied
  * reasoning effort is a per-run selection for the agent the todo starts.
+ * The object is a named export so the server can name the validator's input type
+ * (TS7056: Hono's route table serializes an interface by name, a zod shape per route).
  */
-export const startTodoInputSchema = z
-  .object({
-    /** `auto` rides like any runner value (spec 2026-10-12-auto-provider-selection): resolved at
-     *  launch, never persisted as the run's runner. */
-    runner: runnerRequestSchema.optional(),
-    model: z.string().max(200).optional(),
-    reasoningEffort: reasoningEffortSchema.optional(),
-    prompt: z
-      .string()
-      .trim()
-      .max(20_000, 'must be at most 20000 characters')
-      .optional()
-      .transform((s) => (s ? s : undefined)),
-  })
-  .optional();
+export const startTodoInputObjectSchema = z.object({
+  /** `auto` rides like any runner value (spec 2026-10-12-auto-provider-selection): resolved at
+   *  launch, never persisted as the run's runner. */
+  runner: runnerRequestSchema.optional(),
+  model: z.string().max(200).optional(),
+  reasoningEffort: reasoningEffortSchema.optional(),
+  prompt: z
+    .string()
+    .trim()
+    .max(20_000, 'must be at most 20000 characters')
+    .optional()
+    .transform((s) => (s ? s : undefined)),
+});
+export const startTodoInputSchema = startTodoInputObjectSchema.optional();
 export type StartTodoInput = z.input<typeof startTodoInputSchema>;

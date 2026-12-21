@@ -264,6 +264,7 @@ export function EnginePills({
   onChange,
   disabled = false,
   accounts = false,
+  allowAutomatic = false,
 }: {
   pick: EnginePick
   onChange: (pick: EnginePick) => void
@@ -276,6 +277,11 @@ export function EnginePills({
    * `agentProfile` field yet).
    */
   accounts?: boolean
+  /**
+   * Offer an "Automatic" option (unpinned runner/account) so automations can inherit workspace
+   * routing without hard-pinning a default account, and pinned automations can be unpinned.
+   */
+  allowAutomatic?: boolean
 }) {
   const resolved = useResolvedEngine(pick)
   const { runner, model, reasoningEffort, reasoningEfforts, runners, canRun, modelsLocked } = resolved
@@ -291,10 +297,16 @@ export function EnginePills({
   )
   const unavailable = disabled || !canRun
   const accountChoices = accounts ? resolved.accounts : []
+  // Automatic = no runner or account pinned; the server routes it through the workspace. Routing may
+  // land on any agent, so the model pill shows only for a model saved before Automatic existed.
+  const automatic = allowAutomatic && pick.runner === null && pick.account === null
+  const showModel = !automatic || Boolean(pick.model || pick.reasoningEffort)
   // Shown when there is a choice to make: more than one runner, or — where accounts are offered —
-  // more than one login for one of them. A host with neither sees no pill, exactly as before.
+  // more than one login for one of them, or wherever Automatic is offered (the only agent control then).
   const showRunnerPill =
-    runners.length > 1 || runners.some((id) => hasAccountChoice(accountChoices, id))
+    runners.length > 1
+    || runners.some((id) => hasAccountChoice(accountChoices, id))
+    || allowAutomatic
 
   return (
     <>
@@ -305,6 +317,10 @@ export function EnginePills({
           accounts={accountChoices}
           account={accounts ? resolved.account : null}
           repoAccount={accounts ? resolved.repoAccount : undefined}
+          automatic={automatic}
+          onAutomatic={allowAutomatic
+            ? () => onChange({ runner: null, account: null, model: null, reasoningEffort: null })
+            : undefined}
           disabled={unavailable}
           // These surfaces START a run, so the launch resolves an `auto` request — the pill
           // offers it (spec 2026-10-12-auto-provider-selection § UI/UX). The thread's Continue
@@ -333,30 +349,34 @@ export function EnginePills({
           }}
         />
       ) : null}
-      <PickerPill
-        slot="model-pill"
-        ariaLabel="Model"
-        // `resolveModel` only ever returns a member of `models` ('' is the auto preset), so
-        // the lookup cannot miss.
-        label={models.find((m) => m.id === model)!.label}
-        value={model}
-        disabled={unavailable}
-        readOnly={modelsLocked === true}
-        disabledHint={modelsLocked ? 'Model selection is locked to native coding-agent settings.' : undefined}
-        onPick={(next) => onChange({ ...pick, model: next, reasoningEffort: null })}
-        options={models.map((m) => ({ value: m.id, label: m.label, desc: m.desc }))}
-        status={runner === 'auto' ? undefined : modelCatalogStatus(catalogRunner, catalog.data, catalog.isError)}
-        action={runner === 'auto' ? undefined : refreshModels}
-      />
-      <ReasoningEffortPill
-        runner={catalogRunner}
-        model={model}
-        value={reasoningEffort}
-        options={reasoningEfforts}
-        disabled={unavailable}
-        modelsLocked={modelsLocked}
-        onPick={(next) => onChange({ ...pick, reasoningEffort: next || null })}
-      />
+      {!showModel ? null : (
+        <>
+          <PickerPill
+            slot="model-pill"
+            ariaLabel="Model"
+            // `resolveModel` only ever returns a member of `models` ('' is the auto preset), so
+            // the lookup cannot miss.
+            label={models.find((m) => m.id === model)!.label}
+            value={model}
+            disabled={unavailable}
+            readOnly={modelsLocked === true}
+            disabledHint={modelsLocked ? 'Model selection is locked to native coding-agent settings.' : undefined}
+            onPick={(next) => onChange({ ...pick, model: next, reasoningEffort: null })}
+            options={models.map((m) => ({ value: m.id, label: m.label, desc: m.desc }))}
+            status={runner === 'auto' ? undefined : modelCatalogStatus(catalogRunner, catalog.data, catalog.isError)}
+            action={runner === 'auto' ? undefined : refreshModels}
+          />
+          <ReasoningEffortPill
+            runner={catalogRunner}
+            model={model}
+            value={reasoningEffort}
+            options={reasoningEfforts}
+            disabled={unavailable}
+            modelsLocked={modelsLocked}
+            onPick={(next) => onChange({ ...pick, reasoningEffort: next || null })}
+          />
+        </>
+      )}
     </>
   )
 }
